@@ -396,6 +396,48 @@ Pods/
 .symlinks/
 *.xcuserstate
 
+# --- Unity ---
+[Ll]ibrary/
+[Tt]emp/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Mm]emoryCaptures/
+[Rr]ecordings/
+.utmp/
+/[Oo]utput/
+/[Oo]utput_android/
+*.unitypackage
+*.unityproj
+*.booproj
+*.svd
+*.mdb
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+sysinfo.txt
+*.stackdump
+crashlytics-build.properties
+.DS_Store
+
+# --- Rust ---
+**/target/
+**/*.rs.bk
+*.rlib
+*.rmeta
+.cargo/credentials
+.cargo/credentials.toml
+# Cargo.lock is intentionally tracked
+
+# --- Dart ---
+doc/api/
+*.dart.js
+*.dart.js.map
+*.dart.js.deps
+*.dart.js.part
+# pubspec.lock and *.g.dart are intentionally tracked
+
 # --- Python ---
 .venv/
 venv/
@@ -427,10 +469,25 @@ node_modules/
 .vercel/
 .parcel-cache/
 .eslintcache
+.stylelintcache
 *.tsbuildinfo
 next-env.d.ts
 out/
 coverage/
+.nyc_output/
+*.lcov
+.pnpm-store/
+.netlify/
+.svelte-kit/
+.nuxt/
+.angular/
+.astro/
+.output/
+storybook-static/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
 # --- Exceptions to global *.txt / *.xml ignores (must stay after them) ---
 !*.csproj
@@ -455,4 +512,3 @@ coverage/
 /Resource/
 /APK/
 /Release/
-/(docs)
