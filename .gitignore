@@ -179,10 +179,8 @@ publish/
 
 # Publish Web Output
 *.[Pp]ublish.xml
-*.azurePubxml
 # Note: Comment the next line if you want to checkin your web deploy settings,
 # but database connection strings (with potential passwords) will be unencrypted
-*.pubxml
 *.publishproj
 
 # Microsoft Azure Web App publish settings. Comment the next line if you want to
@@ -234,8 +232,6 @@ ClientBin/
 *.dbmdl
 *.dbproj.schemaview
 *.jfm
-*.pfx
-*.publishsettings
 orleans.codegen.cs
 
 # Including strong name files can present a security risk
@@ -359,40 +355,104 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# =====================================================================
+# Project-specific rules (folder-name independent: .NET, Python,
+# Flutter, React, Next.js)
+# =====================================================================
 
-# Meeee
+# --- Build output / artifacts ---
 wwwroot/
-[Ll]og/
-[Ll]ogs/
 [Aa]ttachments/
-*.txt
-*.xml
-*.ruleset
-
-# Build output / NuGet artifacts
 Nupkg/
 
+# --- Log folders and log files ---
+[Ll]og/
+[Ll]ogs/
+logs/
+*.log
 
-.env.local
-
-
+# --- Flutter / Dart ---
 .dart_tool/
 .packages
-build/
-pubspec.lock
-*.g.dart
-*.freezed.dart
+.pub-cache/
+.pub/
+.flutter-plugins
+.flutter-plugins-dependencies
+.fvm/
+*.iml
 .idea/
 .vscode/
-*.iml
-.DS_Store
-coverage/
-key.properties
-local.properties
-env/prd.local.json
-_verify/
 
-# Signing keys and build artifacts (never commit)
-*.jks
-keystore.properties
+# --- Android / iOS ---
+.gradle/
+.cxx/
+captures/
 *.apk
+*.aab
+*.ap_
+*.dex
+DerivedData/
+Pods/
+.symlinks/
+*.xcuserstate
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+*.egg-info/
+.eggs/
+site-packages/
+pip-wheel-metadata/
+dist/
+build/
+*.py.typed
+
+# --- Node.js / React / Next.js ---
+node_modules/
+**/node_modules/
+.next/
+.turbo/
+.vercel/
+.parcel-cache/
+.eslintcache
+*.tsbuildinfo
+next-env.d.ts
+out/
+coverage/
+
+# --- Exceptions to global *.txt / *.xml ignores (must stay after them) ---
+!*.csproj
+!*.props
+!NuGet.Config
+!*.resx
+!requirements*.txt
+!CMakeLists.txt
+!**/CMakeLists.txt
+!robots.txt
+!AndroidManifest.xml
+!**/AndroidManifest.xml
+!**/res/**/*.xml
+
+# --- Source folders that merely share a name with ignored log folders ---
+!**/src/**/log/
+!**/src/**/Log/
+!**/lib/**/log/
+!**/lib/**/Log/
+
+# --- Project layout: local-only extras and release outputs ---
+/Resource/
+/APK/
+/Release/
+/(docs)
