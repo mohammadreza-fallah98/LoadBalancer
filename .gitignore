@@ -38,6 +38,7 @@ bld/
 
 # Visual Studio 2017 auto generated files
 Generated\ Files/
+.vs
 
 # MSTest test Results
 [Tt]est[Rr]esult*/
@@ -421,6 +422,12 @@ sysinfo.txt
 crashlytics-build.properties
 .DS_Store
 
+# --- Claude Code local files ---
+.claude/
+.claude.json
+.claude.json.backup
+CLAUDE.local.md
+
 # --- Rust ---
 **/target/
 **/*.rs.bk
@@ -488,6 +495,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# --- Visual Studio publish profiles (deploy-only, may contain credentials) ---
+*.pubxml
+*.publishsettings
 
 # --- Exceptions to global *.txt / *.xml ignores (must stay after them) ---
 !*.csproj
