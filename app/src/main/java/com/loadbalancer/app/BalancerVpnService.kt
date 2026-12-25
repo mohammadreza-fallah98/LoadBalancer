@@ -4,155 +4,339 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.IpPrefix
+import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.service.quicksettings.TileService
 import android.text.format.Formatter
-import android.net.VpnService
-import android.os.ParcelFileDescriptor
-import java.io.FileInputStream
+import android.widget.Toast
+import com.loadbalancer.app.engine.AutoPauser
+import com.loadbalancer.app.engine.DnsRoute
+import com.loadbalancer.app.engine.DomainMap
+import com.loadbalancer.app.engine.Forwarder
+import com.loadbalancer.app.engine.Health
+import com.loadbalancer.app.engine.HealthProbe
+import com.loadbalancer.app.engine.Link
+import com.loadbalancer.app.engine.LinkKind
+import com.loadbalancer.app.engine.LinkLimiter
+import com.loadbalancer.app.engine.Packets
+import com.loadbalancer.app.engine.Prober
+import com.loadbalancer.app.engine.Scheduler
 import java.io.FileOutputStream
-import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
+/**
+ * Captures all IPv4 traffic with a TUN and re-dials every flow over one of the networks. The app
+ * itself stays outside the VPN, so its own sockets leave the phone directly.
+ */
 class BalancerVpnService : VpnService() {
-    private var tun: ParcelFileDescriptor? = null
-    private var pool: NetPool? = null
-    private var forwarder: Forwarder? = null
-    private var worker: Thread? = null
     private val handler = Handler(Looper.getMainLooper())
-    private var lastDown = longArrayOf(0, 0)
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val settings by lazy { Settings(this) }
+    private var scheduler: Scheduler? = null
+    private var tracker: NetworkTracker? = null
+    private var prober: Prober? = null
+    private var probeExecutor: ExecutorService? = null
+    private var pauser = AutoPauser()
+    private var tunnel: Tunnel? = null
+    private var lastTick = 0L
+    private var ticks = 0
 
-    private val notifier = object : Runnable {
+    private val tick = object : Runnable {
         override fun run() {
-            val now = longArrayOf(Stats.wifiDown.get(), Stats.cellDown.get())
-            val text = getString(
-                R.string.notification_text,
-                Formatter.formatFileSize(this@BalancerVpnService, maxOf(0L, now[0] - lastDown[0])),
-                Formatter.formatFileSize(this@BalancerVpnService, maxOf(0L, now[1] - lastDown[1])),
-            )
-            lastDown = now
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
-            handler.postDelayed(this, 2000)
+            onTick()
+            // onTick can shut everything down, and then nothing must be scheduled again.
+            if (scheduler != null) handler.postDelayed(this, TICK_MILLIS)
+        }
+    }
+    private val establishAnyway = Runnable { establish() }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            shutdown()
+            return START_NOT_STICKY
+        }
+        showForeground()
+        if (BalancerState.phase == BalancerState.Phase.OFF) begin(byUser = intent?.action == ACTION_START)
+        return START_STICKY
+    }
+
+    private fun begin(byUser: Boolean) {
+        UsageStore.init(this)
+        BalancerState.phase = BalancerState.Phase.STARTING
+        val created = Scheduler()
+        val executor = Executors.newCachedThreadPool()
+        scheduler = created
+        probeExecutor = executor
+        prober = Prober(created, executor, HealthProbe()::check)
+        pauser = AutoPauser().apply { enabled = settings.autoPause }
+        // Switching on by hand wins over pausing until two networks have been seen.
+        if (byUser) pauser.userStarted(usable = 0)
+        tracker = NetworkTracker(this, created, ::configure) { handler.post(::onNetworksChanged) }.also { it.start() }
+        // Waiting for the first network keeps apps' first connections from being refused.
+        handler.postDelayed(establishAnyway, NETWORK_WAIT_MILLIS)
+        lastTick = SystemClock.elapsedRealtime()
+        handler.post(tick)
+        refreshTile()
+    }
+
+    private fun establish() {
+        handler.removeCallbacks(establishAnyway)
+        val current = scheduler ?: return
+        if (tunnel != null) return
+        val descriptor = runCatching { builder().establish() }.getOrNull()
+        if (descriptor == null) {
+            // The permission was revoked, or another VPN took over.
+            Toast.makeText(this, R.string.start_failed, Toast.LENGTH_LONG).show()
+            shutdown()
+            return
+        }
+        val output = FileOutputStream(descriptor.fileDescriptor)
+        val forwarder = Forwarder(
+            scheduler = current,
+            sink = { output.write(it) },
+            dns = DnsRoute(ip(VIRTUAL_DNS), PUBLIC_DNS.map(::ip)) { settings.useNetworkDns },
+            usage = { remoteIp, bytes, kind -> UsageStore.add(DomainMap.name(remoteIp), bytes.toLong(), kind) },
+            owner = ::ownerOf,
+            onConnectTimeout = { link -> prober?.suspect(link) },
+        )
+        tunnel = Tunnel(descriptor, forwarder).also { it.start() }
+        BalancerState.phase = BalancerState.Phase.ON
+        updateUnderlyingNetworks()
+        updateNotification()
+        refreshTile()
+    }
+
+    private fun builder(): Builder {
+        val builder = Builder()
+            .setSession(getString(R.string.app_name))
+            .setMtu(MTU)
+            .addAddress(TUN_ADDRESS, 32)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer(VIRTUAL_DNS)
+            .addDisallowedApplication(packageName)
+            .setConfigureIntent(openApp())
+        // Not metered by itself: it inherits that from the networks underneath.
+        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+        // Device discovery has to reach the Wi-Fi itself; only unicast is relayed.
+        if (Build.VERSION.SDK_INT >= 33) builder.excludeRoute(IpPrefix(InetAddress.getByName("224.0.0.0"), 4))
+        return builder
+    }
+
+    /** Stops capturing but keeps watching, so a second network can bring merging back. */
+    private fun pause() {
+        tunnel?.close()
+        tunnel = null
+        BalancerState.phase = BalancerState.Phase.PAUSED
+        BalancerState.history = emptyList()
+        UsageStore.save()
+        updateNotification()
+        refreshTile()
+    }
+
+    private fun onNetworksChanged() {
+        when (BalancerState.phase) {
+            BalancerState.Phase.STARTING -> if (tracker?.networks()?.isNotEmpty() == true) establish()
+            BalancerState.Phase.ON -> updateUnderlyingNetworks()
+            else -> Unit
         }
     }
 
-    private fun buildNotification(text: String): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+    private fun updateUnderlyingNetworks() {
+        val networks = tracker?.networks() ?: return
+        // An empty array would mean "no connectivity"; null follows the default network.
+        setUnderlyingNetworks(networks.ifEmpty { null })
+    }
+
+    private fun configure(link: Link) {
+        link.enabled = settings.isEnabled(link.kind)
+        val mbps = settings.limitMbps(link.kind)
+        if ((link.limiter?.mbps ?: 0) != mbps) link.limiter = if (mbps > 0) LinkLimiter(mbps) else null
+    }
+
+    private fun onTick() {
+        val current = scheduler ?: return
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastTick
+        lastTick = now
+
+        val links = current.links()
+        applySettings(current, links)
+        current.tick(elapsed)
+        prober?.tick()
+
+        pauser.enabled = settings.autoPause
+        val usable = links.count { it.enabled && it.health == Health.ONLINE }
+        val busy = links.sumOf { it.downRate + it.upRate } >= BUSY_BYTES
+        when (pauser.tick(BalancerState.phase == BalancerState.Phase.ON, usable, busy)) {
+            AutoPauser.Action.PAUSE -> pause()
+            AutoPauser.Action.RESUME -> establish()
+            AutoPauser.Action.NONE -> Unit
+        }
+        if (scheduler !== current) return
+
+        publish(links)
+        ticks++
+        if (ticks % 2 == 0) updateNotification()
+        if (ticks % SAVE_EVERY_TICKS == 0) UsageStore.save()
+    }
+
+    private fun applySettings(current: Scheduler, links: List<Link>) {
+        current.speedBased = settings.speedBased
+        val capBytes = settings.mobileCapMb * 1_000_000L
+        val overCap = capBytes > 0 && UsageStore.todayTotal(LinkKind.CELLULAR) >= capBytes
+        val hasOtherNetwork = links.any { it.kind != LinkKind.CELLULAR && it.enabled && it.health == Health.ONLINE }
+        for (link in links) {
+            val wasEnabled = link.enabled
+            val wasCapped = link.capped
+            configure(link)
+            link.capped = overCap && link.kind == LinkKind.CELLULAR
+            // Open connections move over too, otherwise a long download would keep using the network.
+            if ((wasEnabled && !link.enabled) || (!wasCapped && link.capped && hasOtherNetwork)) current.evict(link)
+        }
+    }
+
+    private fun publish(links: List<Link>) {
+        BalancerState.networks = links.groupBy { it.kind }.map { (kind, group) ->
+            val health = when {
+                group.any { it.health == Health.ONLINE } -> Health.ONLINE
+                group.any { it.health == Health.CHECKING } -> Health.CHECKING
+                else -> Health.OFFLINE
+            }
+            BalancerState.NetworkStatus(
+                kind, health, group.sumOf { it.downRate }, group.sumOf { it.upRate },
+                group.sumOf { it.connections }, group.any { it.capped },
+            )
+        }
+        if (BalancerState.phase == BalancerState.Phase.ON) {
+            val sample = BalancerState.networks.associate { it.kind to it.down + it.up }
+            BalancerState.history = (BalancerState.history + sample).takeLast(BalancerState.HISTORY_SECONDS)
+        }
+    }
+
+    /** Android tells the active VPN which app owns a connection; used to spread one app's connections. */
+    private fun ownerOf(protocol: Int, sourceIp: Int, sourcePort: Int, destinationIp: Int, destinationPort: Int): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return runCatching {
+            val uid = connectivity.getConnectionOwnerUid(
+                protocol,
+                InetSocketAddress(InetAddress.getByAddress(Packets.ipBytes(sourceIp)), sourcePort),
+                InetSocketAddress(InetAddress.getByAddress(Packets.ipBytes(destinationIp)), destinationPort),
+            )
+            if (uid >= 0) "app:$uid" else null
+        }.getOrNull()
+    }
+
+    private fun ip(text: String) = Packets.get32(InetAddress.getByName(text).address, 0)
+
+    private fun shutdown() {
+        handler.removeCallbacksAndMessages(null)
+        val wasRunning = BalancerState.phase != BalancerState.Phase.OFF
+        tunnel?.close()
+        tunnel = null
+        tracker?.stop()
+        tracker = null
+        probeExecutor?.shutdownNow()
+        probeExecutor = null
+        prober = null
+        scheduler = null
+        if (wasRunning) UsageStore.save()
+        BalancerState.phase = BalancerState.Phase.OFF
+        BalancerState.networks = emptyList()
+        BalancerState.history = emptyList()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        refreshTile()
+    }
+
+    override fun onRevoke() {
+        shutdown()
+    }
+
+    override fun onDestroy() {
+        if (BalancerState.phase != BalancerState.Phase.OFF) shutdown()
+        super.onDestroy()
+    }
+
+    private fun refreshTile() {
+        TileService.requestListeningState(this, ComponentName(this, BalancerTileService::class.java))
+    }
+
+    private fun openApp(): PendingIntent =
+        PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun buildNotification(): Notification {
         val stop = PendingIntent.getService(
-            this, 1, Intent(this, BalancerVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            this, 1, Intent(this, BalancerVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
+        val paused = BalancerState.phase == BalancerState.Phase.PAUSED
+        val speeds = BalancerState.networks.joinToString("   ") {
+            getString(R.string.notification_network, getString(it.kind.label), Formatter.formatFileSize(this, it.down))
+        }
+        val text = when {
+            paused -> getString(R.string.status_paused)
+            speeds.isEmpty() -> getString(R.string.status_waiting)
+            else -> speeds
+        }
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(getString(R.string.status_running_short))
+            .setContentTitle(getString(if (paused) R.string.paused_title else R.string.status_running_short))
             .setContentText(text)
-            .setContentIntent(open)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(openApp())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build())
             .build()
     }
 
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+    }
+
     private fun showForeground() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
-        val n = buildNotification(getString(R.string.notification_text, "0 B", "0 B"))
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW),
+        )
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
-            startForeground(NOTIFICATION_ID, n)
+            startForeground(NOTIFICATION_ID, buildNotification())
         }
-        lastDown = longArrayOf(Stats.wifiDown.get(), Stats.cellDown.get())
-        handler.postDelayed(notifier, 2000)
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopBalancer()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (tun == null) {
-            showForeground()
-            startBalancer()
-        }
-        return START_STICKY
-    }
-
-    private fun startBalancer() {
-        UsageStore.init(this)
-        val netPool = NetPool(this).also { it.start() }
-        val fd = Builder()
-            .setSession(getString(R.string.app_name))
-            .setMtu(1500)
-            .addAddress("10.8.0.2", 32)
-            .addRoute("0.0.0.0", 0)
-            .addDnsServer("1.1.1.1")
-            .addDnsServer("8.8.8.8")
-            .addDisallowedApplication(packageName)
-            .establish()
-        if (fd == null) {
-            netPool.stop()
-            stopSelf()
-            return
-        }
-        tun = fd
-        pool = netPool
-        Stats.reset()
-        Stats.running = true
-        val fwd = Forwarder(FileOutputStream(fd.fileDescriptor), netPool)
-        forwarder = fwd
-        worker = Thread {
-            val input = FileInputStream(fd.fileDescriptor)
-            val buf = ByteArray(32768)
-            var lastSave = System.currentTimeMillis()
-            try {
-                while (!Thread.currentThread().isInterrupted) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    if (n > 0) fwd.onPacket(buf, n)
-                    if (System.currentTimeMillis() - lastSave > 30_000) {
-                        UsageStore.save()
-                        lastSave = System.currentTimeMillis()
-                    }
-                }
-            } catch (_: IOException) {
-            }
-        }.also { it.start() }
-    }
-
-    private fun stopBalancer() {
-        handler.removeCallbacks(notifier)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        Stats.running = false
-        UsageStore.save()
-        worker?.interrupt()
-        forwarder?.shutdown()
-        pool?.stop()
-        runCatching { tun?.close() }
-        tun = null
-        pool = null
-        forwarder = null
-        worker = null
-    }
-
-    override fun onRevoke() {
-        stopBalancer()
-        super.onRevoke()
-    }
-
-    override fun onDestroy() {
-        stopBalancer()
-        super.onDestroy()
     }
 
     companion object {
+        const val ACTION_START = "com.loadbalancer.app.START"
         const val ACTION_STOP = "com.loadbalancer.app.STOP"
+        const val ACTION_BOOT = "com.loadbalancer.app.BOOT"
         private const val CHANNEL_ID = "balancer"
         private const val NOTIFICATION_ID = 1
+        private const val MTU = 1500
+        private const val TUN_ADDRESS = "10.111.222.2"
+        private const val VIRTUAL_DNS = "10.111.222.1"
+        private val PUBLIC_DNS = listOf("1.1.1.1", "8.8.8.8")
+        private const val TICK_MILLIS = 1_000L
+        private const val NETWORK_WAIT_MILLIS = 3_000L
+        private const val SAVE_EVERY_TICKS = 30
+        private const val BUSY_BYTES = 50_000L
+
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, BalancerVpnService::class.java).setAction(ACTION_START))
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, BalancerVpnService::class.java).setAction(ACTION_STOP))
+        }
     }
 }

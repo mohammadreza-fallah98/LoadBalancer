@@ -2,26 +2,67 @@
     <string name="app_name">Load Balancer</string>
     <string name="start">Start</string>
     <string name="stop">Stop</string>
-    <string name="status_running">Running: Wi-Fi and mobile data are used together</string>
+
+    <plurals name="status_running">
+        <item quantity="one">Running on %1$d network</item>
+        <item quantity="other">Running: %1$d networks are used together</item>
+    </plurals>
     <string name="status_stopped">Stopped</string>
+    <string name="status_waiting">Waiting for a network…</string>
+    <string name="status_paused">Only one network works, so merging is paused. It resumes by itself.</string>
+    <string name="status_running_short">Load balancer is running</string>
+    <string name="paused_title">Load balancer is paused</string>
+    <string name="start_failed">Could not start. Allow the VPN and turn off other VPN apps.</string>
+
     <string name="wifi">Wi-Fi</string>
     <string name="mobile">Mobile data</string>
-    <string name="network_line">%1$s: %2$s  (down)   %3$s  (up)   connections: %4$d</string>
-    <string name="network_missing">not available</string>
-    <string name="total_line">Total: %1$s down</string>
-    <string name="hint">Both Wi-Fi and mobile data must be on. Each new connection goes to the less busy network.</string>
+    <string name="ethernet">Ethernet (LAN / USB)</string>
+    <string name="bluetooth">Bluetooth</string>
+
+    <string name="state_online">● Connected</string>
+    <string name="state_checking">Checking internet…</string>
+    <string name="state_offline">No internet</string>
+    <string name="state_disabled">Turned off</string>
+    <string name="state_idle">Off</string>
+    <string name="state_capped">Daily limit reached</string>
+    <string name="network_missing">Not connected</string>
+    <string name="use_network">Use this network</string>
+    <string name="limit_none">Speed: unlimited</string>
+    <string name="limit_value">Speed: %1$d Mbit/s</string>
+    <string name="limit_title">Speed limit of %1$s</string>
+
+    <string name="total_title">Total speed</string>
+    <string name="per_second">%1$s/s</string>
+    <string name="down_value">↓ %1$s</string>
+    <string name="up_value">↑ %1$s</string>
     <string name="connections">Connections: %1$d</string>
-    <string name="total_title">Total download speed</string>
+    <string name="notification_network">%1$s ↓ %2$s/s</string>
+    <string name="live_title">Last 60 seconds</string>
 
     <string name="usage_title">Data usage</string>
     <string name="today">Today</string>
     <string name="week">7 days</string>
     <string name="month">30 days</string>
+    <string name="usage_total">Total: %1$s</string>
+    <string name="usage_part">%1$s: %2$s</string>
     <string name="sites_title">Usage by site</string>
     <string name="no_usage">No usage recorded yet</string>
-    <string name="usage_total">Total: %1$s   Wi-Fi: %2$s   Mobile: %3$s</string>
     <string name="details">Details</string>
-    <string name="status_running_short">Load balancer is running</string>
-    <string name="notification_text">Wi-Fi ↓ %1$s/s   Mobile ↓ %2$s/s</string>
     <string name="collapse">Collapse</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="speed_based">Split by speed</string>
+    <string name="speed_based_help">Faster networks get more connections. Turn off for an even split.</string>
+    <string name="network_dns">Use each network\'s own DNS</string>
+    <string name="network_dns_help">Turn on if sites do not open: some providers block 1.1.1.1 and 8.8.8.8.</string>
+    <string name="auto_pause">Pause with one network</string>
+    <string name="auto_pause_help">Saves battery: merging stops when there is nothing to merge and resumes by itself. Usage is not counted while paused.</string>
+    <string name="start_on_boot">Start with the phone</string>
+    <string name="start_on_boot_help">Starts after a restart, once the VPN permission has been given.</string>
+    <string name="cap_title">Daily mobile data limit</string>
+    <string name="cap_help">After this amount, new connections avoid mobile data while another network works.</string>
+    <string name="cap_none">No limit</string>
+
+    <string name="notes_title">Good to know</string>
+    <string name="notes">• Apps that open many connections (browsers, download managers, torrents, backups) get faster.\n• One single connection stays on one network, so one download in one part does not get faster.\n• Only one VPN can run at a time.\n• Mobile data stays on while running and counts against your plan.\n• Some sites may ask you to sign in again, because each network has its own address.</string>
 </resources>

@@ -2,26 +2,67 @@
     <string name="app_name">لود بالانسر</string>
     <string name="start">شروع</string>
     <string name="stop">توقف</string>
-    <string name="status_running">فعال: وای‌فای و دیتای سیم‌کارت با هم استفاده می‌شوند</string>
+
+    <plurals name="status_running">
+        <item quantity="one">فعال روی %1$d شبکه</item>
+        <item quantity="other">فعال: %1$d شبکه با هم استفاده می‌شوند</item>
+    </plurals>
     <string name="status_stopped">متوقف</string>
+    <string name="status_waiting">در انتظار شبکه…</string>
+    <string name="status_paused">فقط یک شبکه کار می‌کند؛ ادغام موقتاً متوقف است و خودش دوباره فعال می‌شود.</string>
+    <string name="status_running_short">لود بالانسر فعال است</string>
+    <string name="paused_title">لود بالانسر موقتاً متوقف است</string>
+    <string name="start_failed">فعال نشد. اجازه‌ی VPN را بدهید و برنامه‌های VPN دیگر را خاموش کنید.</string>
+
     <string name="wifi">وای‌فای</string>
     <string name="mobile">دیتای سیم‌کارت</string>
-    <string name="network_line">%1$s: %2$s (دانلود)   %3$s (آپلود)   اتصال‌ها: %4$d</string>
-    <string name="network_missing">در دسترس نیست</string>
-    <string name="total_line">مجموع: %1$s دانلود</string>
-    <string name="hint">وای‌فای و دیتای سیم‌کارت هر دو باید روشن باشند. هر اتصال جدید به شبکه‌ی کم‌کارتر می‌رود.</string>
+    <string name="ethernet">کابل شبکه (LAN / USB)</string>
+    <string name="bluetooth">بلوتوث</string>
+
+    <string name="state_online">● متصل</string>
+    <string name="state_checking">بررسی اینترنت…</string>
+    <string name="state_offline">بدون اینترنت</string>
+    <string name="state_disabled">خاموش شده</string>
+    <string name="state_idle">غیرفعال</string>
+    <string name="state_capped">سقف روزانه پر شد</string>
+    <string name="network_missing">وصل نیست</string>
+    <string name="use_network">استفاده از این شبکه</string>
+    <string name="limit_none">سرعت: نامحدود</string>
+    <string name="limit_value">سرعت: %1$d مگابیت</string>
+    <string name="limit_title">سقف سرعت %1$s</string>
+
+    <string name="total_title">سرعت کل</string>
+    <string name="per_second">%1$s/s</string>
+    <string name="down_value">↓ %1$s</string>
+    <string name="up_value">↑ %1$s</string>
     <string name="connections">اتصال‌ها: %1$d</string>
-    <string name="total_title">سرعت کل دانلود</string>
+    <string name="notification_network">%1$s ↓ %2$s/s</string>
+    <string name="live_title">۶۰ ثانیه‌ی اخیر</string>
 
     <string name="usage_title">مصرف داده</string>
     <string name="today">امروز</string>
     <string name="week">۷ روز</string>
     <string name="month">۳۰ روز</string>
+    <string name="usage_total">کل: %1$s</string>
+    <string name="usage_part">%1$s: %2$s</string>
     <string name="sites_title">مصرف به تفکیک سایت</string>
     <string name="no_usage">هنوز مصرفی ثبت نشده</string>
-    <string name="usage_total">کل: %1$s   وای‌فای: %2$s   سیم‌کارت: %3$s</string>
     <string name="details">جزئیات</string>
-    <string name="status_running_short">لود بالانسر فعال است</string>
-    <string name="notification_text">وای‌فای ↓ %1$s/s   سیم‌کارت ↓ %2$s/s</string>
     <string name="collapse">بستن</string>
+
+    <string name="settings_title">تنظیمات</string>
+    <string name="speed_based">تقسیم بر اساس سرعت</string>
+    <string name="speed_based_help">شبکه‌ی سریع‌تر اتصال بیشتری می‌گیرد. برای تقسیم مساوی خاموش کنید.</string>
+    <string name="network_dns">DNS خود هر شبکه</string>
+    <string name="network_dns_help">اگر سایت‌ها باز نمی‌شوند روشن کنید؛ بعضی اپراتورها 1.1.1.1 و 8.8.8.8 را می‌بندند.</string>
+    <string name="auto_pause">توقف خودکار با یک شبکه</string>
+    <string name="auto_pause_help">برای صرفه‌جویی باتری، وقتی چیزی برای ادغام نیست متوقف و بعد خودکار فعال می‌شود. در زمان توقف مصرف شمرده نمی‌شود.</string>
+    <string name="start_on_boot">اجرا با روشن شدن گوشی</string>
+    <string name="start_on_boot_help">بعد از راه‌اندازی دوباره اجرا می‌شود؛ اجازه‌ی VPN باید قبلاً داده شده باشد.</string>
+    <string name="cap_title">سقف روزانه‌ی دیتای سیم‌کارت</string>
+    <string name="cap_help">بعد از این مقدار، تا وقتی شبکه‌ی دیگری کار می‌کند اتصال‌های تازه از سیم‌کارت استفاده نمی‌کنند.</string>
+    <string name="cap_none">بدون سقف</string>
+
+    <string name="notes_title">خوب است بدانید</string>
+    <string name="notes">• برنامه‌هایی که چند اتصال هم‌زمان باز می‌کنند (مرورگر، دانلود منیجر، تورنت، پشتیبان‌گیری) سریع‌تر می‌شوند.\n• هر اتصال تنها روی یک شبکه می‌ماند؛ دانلود تک‌بخشی سریع‌تر نمی‌شود.\n• هم‌زمان فقط یک VPN می‌تواند روشن باشد.\n• هنگام کار، دیتای سیم‌کارت روشن می‌ماند و از بسته‌ی شما کم می‌کند.\n• بعضی سایت‌ها ممکن است دوباره ورود بخواهند، چون هر شبکه نشانی جدا دارد.</string>
 </resources>

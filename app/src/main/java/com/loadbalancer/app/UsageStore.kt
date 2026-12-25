@@ -1,115 +1,101 @@
 package com.loadbalancer.app
 
 import android.content.Context
+import android.util.AtomicFile
+import com.loadbalancer.app.engine.LinkKind
+import com.loadbalancer.app.engine.UsageData
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.time.LocalDate
+import java.time.LocalDateTime
 
-/** Persistent per-day traffic totals (per network) and per-site byte counters. */
+/** Keeps [UsageData] on disk. */
 object UsageStore {
     private const val FILE = "usage.json"
     private const val KEEP_DAYS = 35L
+    private const val SITES_PER_DAY = 300
 
-    class Day(
-        var wifi: Long = 0, var cell: Long = 0, val sites: MutableMap<String, Long> = HashMap(),
-        val hourWifi: LongArray = LongArray(24), val hourCell: LongArray = LongArray(24),
-    )
-
-    class Summary(val wifi: Long, val cell: Long, val sites: List<Pair<String, Long>>)
-
-    private val days = HashMap<String, Day>()
-    private var file: File? = null
-    private var keyStamp = 0L
-    private var todayKey = ""
+    private val data = UsageData()
+    private var file: AtomicFile? = null
+    private var now = LocalDateTime.now()
+    private var nowStamp = 0L
 
     @Synchronized
     fun init(context: Context) {
         if (file != null) return
-        val f = File(context.filesDir, FILE)
-        file = f
-        if (!f.exists()) return
-        runCatching {
-            val root = JSONObject(f.readText())
-            for (k in root.keys()) {
-                val o = root.getJSONObject(k)
-                val day = Day(o.optLong("w"), o.optLong("c"))
-                o.optJSONArray("hw")?.let { a -> for (i in 0 until minOf(24, a.length())) day.hourWifi[i] = a.getLong(i) }
-                o.optJSONArray("hc")?.let { a -> for (i in 0 until minOf(24, a.length())) day.hourCell[i] = a.getLong(i) }
-                val s = o.optJSONObject("s")
-                if (s != null) for (name in s.keys()) day.sites[name] = s.getLong(name)
-                days[k] = day
-            }
-        }
-    }
-
-    private fun today(): String {
-        val now = System.currentTimeMillis()
-        if (now - keyStamp > 30_000 || todayKey.isEmpty()) {
-            todayKey = LocalDate.now().toString()
-            keyStamp = now
-        }
-        return todayKey
+        val target = AtomicFile(File(context.filesDir, FILE))
+        file = target
+        if (!target.baseFile.exists()) return
+        runCatching { load(JSONObject(String(target.readFully(), Charsets.UTF_8))) }
     }
 
     @Synchronized
-    fun add(site: String, bytes: Long, isWifi: Boolean) {
-        val day = days.getOrPut(today()) { Day() }
-        val now = System.currentTimeMillis()
-        val hour = (((now + java.util.TimeZone.getDefault().getOffset(now)) / 3_600_000L) % 24).toInt()
-        if (isWifi) { day.wifi += bytes; day.hourWifi[hour] += bytes } else { day.cell += bytes; day.hourCell[hour] += bytes }
-        day.sites[site] = (day.sites[site] ?: 0L) + bytes
+    fun add(site: String, bytes: Long, kind: LinkKind) {
+        // Called for every packet, so the date is not looked up each time.
+        val time = System.currentTimeMillis()
+        if (time - nowStamp > 1_000) {
+            now = LocalDateTime.now()
+            nowStamp = time
+        }
+        data.add(now.toLocalDate(), now.hour, site, bytes, kind)
     }
 
     @Synchronized
-    fun summary(periodDays: Int): Summary {
-        val start = LocalDate.now().minusDays(periodDays - 1L)
-        var wifi = 0L
-        var cell = 0L
-        val sites = HashMap<String, Long>()
-        for ((k, d) in days) {
-            val date = runCatching { LocalDate.parse(k) }.getOrNull() ?: continue
-            if (date.isBefore(start)) continue
-            wifi += d.wifi
-            cell += d.cell
-            for ((s, v) in d.sites) sites[s] = (sites[s] ?: 0L) + v
-        }
-        return Summary(wifi, cell, sites.entries.sortedByDescending { it.value }.map { it.key to it.value })
-    }
+    fun summary(periodDays: Int) = data.summary(LocalDate.now(), periodDays)
 
-    /** Chart series for the period: 24 hourly buckets for one day, otherwise one bucket per day. */
     @Synchronized
-    fun series(periodDays: Int): Triple<LongArray, LongArray, List<String>> {
-        if (periodDays == 1) {
-            val d = days[today()]
-            return Triple(d?.hourWifi?.copyOf() ?: LongArray(24), d?.hourCell?.copyOf() ?: LongArray(24), listOf("00:00", "24:00"))
-        }
-        val now = LocalDate.now()
-        val w = LongArray(periodDays)
-        val c = LongArray(periodDays)
-        for (i in 0 until periodDays) {
-            val d = days[now.minusDays(periodDays - 1L - i).toString()] ?: continue
-            w[i] = d.wifi
-            c[i] = d.cell
-        }
-        val first = now.minusDays(periodDays - 1L)
-        return Triple(w, c, listOf("${first.monthValue}/${first.dayOfMonth}", "${now.monthValue}/${now.dayOfMonth}"))
-    }
+    fun series(periodDays: Int) = data.series(LocalDate.now(), periodDays)
+
+    @Synchronized
+    fun todayTotal(kind: LinkKind) = data.total(LocalDate.now(), kind)
 
     @Synchronized
     fun save() {
-        val f = file ?: return
-        val limit = LocalDate.now().minusDays(KEEP_DAYS)
-        days.keys.removeAll { k -> runCatching { LocalDate.parse(k).isBefore(limit) }.getOrDefault(true) }
+        val target = file ?: return
+        data.prune(LocalDate.now(), KEEP_DAYS)
         val root = JSONObject()
-        for ((k, d) in days) {
-            val s = JSONObject()
-            d.sites.entries.sortedByDescending { it.value }.take(300).forEach { s.put(it.key, it.value) }
-            root.put(
-                k,
-                JSONObject().put("w", d.wifi).put("c", d.cell).put("s", s)
-                    .put("hw", org.json.JSONArray(d.hourWifi.toList())).put("hc", org.json.JSONArray(d.hourCell.toList())),
-            )
+        for ((date, day) in data.days) {
+            val totals = JSONObject()
+            day.totals.forEach { (kind, bytes) -> totals.put(kind.name, bytes) }
+            val hours = JSONObject()
+            day.hours.forEach { (kind, values) -> hours.put(kind.name, JSONArray(values.toList())) }
+            val sites = JSONObject()
+            day.sites.entries.sortedByDescending { it.value }.take(SITES_PER_DAY).forEach { sites.put(it.key, it.value) }
+            root.put(date.toString(), JSONObject().put("n", totals).put("h", hours).put("s", sites))
         }
-        runCatching { f.writeText(root.toString()) }
+        var out: java.io.FileOutputStream? = null
+        try {
+            out = target.startWrite()
+            out.write(root.toString().toByteArray(Charsets.UTF_8))
+            target.finishWrite(out)
+        } catch (_: IOException) {
+            target.failWrite(out)
+        }
+    }
+
+    private fun load(root: JSONObject) {
+        for (key in root.keys()) {
+            val date = runCatching { LocalDate.parse(key) }.getOrNull() ?: continue
+            val source = root.getJSONObject(key)
+            val day = data.days.getOrPut(date) { UsageData.Day() }
+            for (kind in LinkKind.entries) {
+                // Version 1.0 stored only Wi-Fi ("w", "hw") and mobile data ("c", "hc").
+                val legacy = when (kind) {
+                    LinkKind.WIFI -> "w" to "hw"
+                    LinkKind.CELLULAR -> "c" to "hc"
+                    else -> null
+                }
+                val total = source.optJSONObject("n")?.optLong(kind.name) ?: legacy?.let { source.optLong(it.first) } ?: 0L
+                if (total > 0) day.totals[kind] = total
+                val hours = source.optJSONObject("h")?.optJSONArray(kind.name) ?: legacy?.let { source.optJSONArray(it.second) }
+                if (hours != null && total > 0) {
+                    day.hours[kind] = LongArray(24) { if (it < hours.length()) hours.getLong(it) else 0L }
+                }
+            }
+            val sites = source.optJSONObject("s") ?: continue
+            for (site in sites.keys()) day.sites[site] = sites.getLong(site)
+        }
     }
 }

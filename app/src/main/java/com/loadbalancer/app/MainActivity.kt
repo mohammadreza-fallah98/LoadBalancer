@@ -1,182 +1,95 @@
 package com.loadbalancer.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.format.Formatter
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import com.loadbalancer.app.engine.Health
+import com.loadbalancer.app.engine.LinkKind
+import java.time.LocalDate
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
-    private var last = LongArray(4)
-    private val density by lazy { resources.displayMetrics.density }
+    private val settings by lazy { Settings(this) }
 
+    private lateinit var power: TextView
     private lateinit var status: TextView
     private lateinit var totalValue: TextView
-    private lateinit var power: TextView
-    private lateinit var wifiCard: NetCard
-    private lateinit var cellCard: NetCard
+    private lateinit var liveChart: LiveChart
+    private lateinit var usageChart: UsageChart
     private lateinit var usageTotal: TextView
     private lateinit var sitesBox: LinearLayout
+    private lateinit var moreButton: TextView
+    private lateinit var capButton: TextView
+    private val cards = LinkedHashMap<LinkKind, NetworkCard>()
     private val chips = ArrayList<TextView>()
     private var period = 0
     private var visibleSites = INITIAL_SITES
     private var totalSites = 0
-    private lateinit var chart: UsageChart
-    private lateinit var moreBtn: TextView
-    private val periodDays = intArrayOf(1, 7, 30)
+    private var ticks = 0
+    private var shownPhase: BalancerState.Phase? = null
 
-    private class NetCard(
-        val root: LinearLayout, val state: TextView, val down: TextView, val up: TextView,
-        val conns: TextView, val bar: View,
-    )
-
-    private fun dp(v: Int) = (v * density).toInt()
-
-    private fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-        if (stroke > 0) setStroke(dp(stroke), strokeColor)
-    }
-
-    private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
-        this.text = text
-        textSize = size
-        setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+    private val tick = object : Runnable {
+        override fun run() {
+            render()
+            handler.postDelayed(this, 1_000)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = BG_TOP
-        window.navigationBarColor = BG_BOTTOM
+        UsageStore.init(this)
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(48), dp(20), dp(24))
+            setPadding(dp(20), dp(40), dp(20), dp(24))
         }
-        content.addView(label(getString(R.string.app_name), 26f, Color.WHITE, true))
-
-        power = TextView(this).apply {
-            gravity = Gravity.CENTER
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            setOnClickListener { toggle() }
+        addHeader(content)
+        for (kind in LinkKind.entries) {
+            val card = NetworkCard(this, kind, settings)
+            cards[kind] = card
+            content.addView(card.view, Ui.fill(this))
         }
-        content.addView(power, LinearLayout.LayoutParams(dp(170), dp(170)).apply { setMargins(0, dp(32), 0, dp(20)) })
+        addLive(content)
+        addUsage(content)
+        addSettings(content)
+        addNotes(content)
 
-        status = label("", 14f, TEXT_DIM).apply { gravity = Gravity.CENTER }
-        content.addView(status)
-
-        content.addView(label(getString(R.string.total_title), 13f, TEXT_DIM).apply { setPadding(0, dp(24), 0, 0) })
-        totalValue = label("0 B/s", 34f, Color.WHITE, true)
-        content.addView(totalValue)
-
-        wifiCard = card(getString(R.string.wifi), CYAN)
-        cellCard = card(getString(R.string.mobile), ORANGE)
-        content.addView(wifiCard.root, cardParams())
-        content.addView(cellCard.root, cardParams())
-
-        content.addView(label(getString(R.string.usage_title), 18f, Color.WHITE, true).apply { setPadding(0, dp(26), 0, dp(8)) })
-        val chipRow = LinearLayout(this)
-        intArrayOf(R.string.today, R.string.week, R.string.month).forEachIndexed { i, res ->
-            val chip = label(getString(res), 14f, Color.WHITE, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(8), dp(16), dp(8))
-                setOnClickListener { period = i; visibleSites = INITIAL_SITES; renderUsage() }
-            }
-            chips.add(chip)
-            chipRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
-        }
-        content.addView(chipRow)
-        chart = UsageChart(this)
-        content.addView(chart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)).apply { topMargin = dp(12) })
-        usageTotal = label("", 13f, TEXT_DIM).apply { setPadding(0, dp(12), 0, dp(4)) }
-        content.addView(usageTotal)
-        content.addView(label(getString(R.string.sites_title), 14f, Color.WHITE, true).apply { setPadding(0, dp(8), 0, dp(6)) })
-        sitesBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = round(CARD, 20, 1, 0x22FFFFFF)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-        }
-        content.addView(sitesBox, cardParams().apply { topMargin = 0 })
-        moreBtn = label(getString(R.string.details), 14f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            background = round(ACCENT, 18)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            setOnClickListener {
-                visibleSites = if (visibleSites >= totalSites) INITIAL_SITES else visibleSites + SITES_STEP
-                renderUsage()
-            }
-        }
-        content.addView(moreBtn, cardParams())
-
-        content.addView(label(getString(R.string.hint), 12f, TEXT_DIM).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(16), dp(8), 0)
-        })
-
-        UsageStore.init(this)
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
-        }
         setContentView(ScrollView(this).apply {
             isFillViewport = true
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(BG_TOP, BG_BOTTOM))
+            // Android 15 draws apps behind the system bars; this keeps the content clear of them.
+            fitsSystemWindows = true
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Ui.BACKGROUND_TOP, Ui.BACKGROUND_BOTTOM),
+            )
             addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         })
-    }
-
-    private fun cardParams() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-    ).apply { setMargins(0, dp(14), 0, 0) }
-
-    private fun card(title: String, accent: Int): NetCard {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = round(CARD, 20, 1, 0x22FFFFFF)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
         }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(View(this).apply { background = round(accent, 6) }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(10) })
-        header.addView(label(title, 17f, Color.WHITE, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val state = label("", 12f, TEXT_DIM)
-        header.addView(state)
-        root.addView(header)
-
-        val speeds = LinearLayout(this).apply { setPadding(0, dp(12), 0, dp(8)) }
-        val down = label("", 18f, accent, true)
-        val up = label("", 18f, Color.WHITE, true)
-        speeds.addView(down, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        speeds.addView(up, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(speeds)
-
-        val track = FrameLayout(this).apply { background = round(0x22FFFFFF, 4) }
-        val bar = View(this).apply { background = round(accent, 4) }
-        track.addView(bar, FrameLayout.LayoutParams(0, dp(6)))
-        root.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)))
-
-        val conns = label("", 12f, TEXT_DIM).apply { setPadding(0, dp(8), 0, 0) }
-        root.addView(conns)
-        return NetCard(root, state, down, up, conns, bar)
     }
 
     override fun onResume() {
         super.onResume()
+        ticks = 0
         tick.run()
     }
 
@@ -185,112 +98,256 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    private fun dp(value: Int) = Ui.dp(this, value)
+
+    private fun addHeader(content: LinearLayout) {
+        content.addView(Ui.label(this, getString(R.string.app_name), 26f, bold = true))
+        power = Ui.label(this, "", 22f, bold = true).apply {
+            gravity = Gravity.CENTER
+            isFocusable = true
+            setOnClickListener { toggle() }
+        }
+        content.addView(power, LinearLayout.LayoutParams(dp(160), dp(160)).apply { setMargins(0, dp(24), 0, dp(16)) })
+        status = Ui.label(this, "", 14f, Ui.TEXT_DIM).apply { gravity = Gravity.CENTER }
+        content.addView(status)
+        content.addView(Ui.label(this, getString(R.string.total_title), 13f, Ui.TEXT_DIM), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(16) })
+        totalValue = Ui.label(this, "", 32f, bold = true)
+        content.addView(totalValue)
+    }
+
+    private fun section(content: LinearLayout, title: Int) {
+        content.addView(Ui.label(this, getString(title), 18f, bold = true), Ui.fill(this, top = 24))
+    }
+
+    private fun addLive(content: LinearLayout) {
+        section(content, R.string.live_title)
+        liveChart = LiveChart(this)
+        val box = Ui.card(this)
+        box.addView(liveChart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120)))
+        content.addView(box, Ui.fill(this, top = 8))
+    }
+
+    private fun addUsage(content: LinearLayout) {
+        section(content, R.string.usage_title)
+        val chipRow = LinearLayout(this)
+        intArrayOf(R.string.today, R.string.week, R.string.month).forEachIndexed { i, title ->
+            val chip = Ui.label(this, getString(title), 14f, bold = true).apply {
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                setOnClickListener {
+                    period = i
+                    visibleSites = INITIAL_SITES
+                    renderUsage()
+                }
+            }
+            chips.add(chip)
+            chipRow.addView(chip, Ui.weight().apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        content.addView(chipRow, Ui.fill(this, top = 8))
+        usageChart = UsageChart(this)
+        content.addView(usageChart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)).apply { topMargin = dp(12) })
+        usageTotal = Ui.label(this, "", 13f, Ui.TEXT_DIM)
+        content.addView(usageTotal, Ui.fill(this))
+        content.addView(Ui.label(this, getString(R.string.sites_title), 14f, bold = true), Ui.fill(this))
+        sitesBox = Ui.card(this)
+        content.addView(sitesBox, Ui.fill(this, top = 8))
+        moreButton = Ui.label(this, "", 14f, bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            background = Ui.shape(this@MainActivity, Ui.ACCENT, 18)
+            setOnClickListener {
+                visibleSites = if (visibleSites >= totalSites) INITIAL_SITES else visibleSites + SITES_STEP
+                renderUsage()
+            }
+        }
+        content.addView(moreButton, Ui.fill(this))
+    }
+
+    private fun addSettings(content: LinearLayout) {
+        section(content, R.string.settings_title)
+        val box = Ui.card(this)
+        option(box, R.string.speed_based, R.string.speed_based_help, settings.speedBased) { settings.speedBased = it }
+        option(box, R.string.network_dns, R.string.network_dns_help, settings.useNetworkDns) { settings.useNetworkDns = it }
+        option(box, R.string.auto_pause, R.string.auto_pause_help, settings.autoPause) { settings.autoPause = it }
+        option(box, R.string.start_on_boot, R.string.start_on_boot_help, settings.startOnBoot) { settings.startOnBoot = it }
+        box.addView(Ui.label(this, getString(R.string.cap_title), 15f), Ui.fill(this))
+        box.addView(Ui.label(this, getString(R.string.cap_help), 12f, Ui.TEXT_DIM))
+        capButton = Ui.label(this, "", 14f, bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            background = Ui.shape(this@MainActivity, Ui.BORDER, 12)
+            setOnClickListener { chooseCap() }
+        }
+        box.addView(capButton, Ui.fill(this, top = 8))
+        showCap()
+        content.addView(box, Ui.fill(this, top = 8))
+    }
+
+    private fun option(box: LinearLayout, title: Int, help: Int, checked: Boolean, save: (Boolean) -> Unit) {
+        val toggle = Switch(this).apply {
+            text = getString(title)
+            textSize = 15f
+            setTextColor(Ui.TEXT)
+            minHeight = dp(48)
+            isChecked = checked
+            setOnCheckedChangeListener { _, value -> save(value) }
+        }
+        box.addView(toggle, Ui.fill(this, top = 4))
+        box.addView(Ui.label(this, getString(help), 12f, Ui.TEXT_DIM))
+    }
+
+    private fun addNotes(content: LinearLayout) {
+        section(content, R.string.notes_title)
+        content.addView(Ui.label(this, getString(R.string.notes), 13f, Ui.TEXT_DIM).apply { setLineSpacing(0f, 1.2f) }, Ui.fill(this, top = 8))
+    }
+
+    private fun capText(megabytes: Int) =
+        if (megabytes == 0) getString(R.string.cap_none) else Ui.size(this, megabytes * 1_000_000L)
+
+    private fun showCap() {
+        capButton.text = capText(settings.mobileCapMb)
+    }
+
+    private fun chooseCap() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.cap_title)
+            .setSingleChoiceItems(CAPS.map(::capText).toTypedArray(), CAPS.indexOf(settings.mobileCapMb)) { dialog, which ->
+                settings.mobileCapMb = CAPS[which]
+                showCap()
+                dialog.dismiss()
+            }
+            .show()
+    }
+
     private fun toggle() {
-        if (Stats.running) {
-            startService(Intent(this, BalancerVpnService::class.java).setAction(BalancerVpnService.ACTION_STOP))
+        if (BalancerState.phase != BalancerState.Phase.OFF) {
+            BalancerVpnService.stop(this)
             return
         }
-        val prepare = VpnService.prepare(this)
-        if (prepare != null) startActivityForResult(prepare, REQUEST_VPN) else startVpn()
+        val permission = VpnService.prepare(this)
+        if (permission != null) startActivityForResult(permission, REQUEST_VPN) else BalancerVpnService.start(this)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_VPN && resultCode == RESULT_OK) startVpn()
+        if (requestCode == REQUEST_VPN && resultCode == RESULT_OK) BalancerVpnService.start(this)
     }
 
-    private fun startVpn() {
-        startForegroundService(Intent(this, BalancerVpnService::class.java))
+    private fun render() {
+        val phase = BalancerState.phase
+        val networks = BalancerState.networks
+        val running = phase != BalancerState.Phase.OFF
+        val total = networks.sumOf { it.down + it.up }
+
+        if (phase != shownPhase) {
+            shownPhase = phase
+            showPower(phase)
+        }
+        status.text = when (phase) {
+            BalancerState.Phase.OFF -> getString(R.string.status_stopped)
+            BalancerState.Phase.STARTING -> getString(R.string.status_waiting)
+            BalancerState.Phase.PAUSED -> getString(R.string.status_paused)
+            BalancerState.Phase.ON -> runningText(networks.count { it.health == Health.ONLINE && settings.isEnabled(it.kind) })
+        }
+        totalValue.text = Ui.speed(this, total)
+        for ((kind, card) in cards) {
+            val network = networks.firstOrNull { it.kind == kind }
+            // Wired and Bluetooth networks are rare, so their cards appear only when present.
+            val always = kind == LinkKind.WIFI || kind == LinkKind.CELLULAR
+            card.view.visibility = if (always || network != null) View.VISIBLE else View.GONE
+            val share = if (network == null || total <= 0) 0f else (network.down + network.up).toFloat() / total
+            card.show(network, share, running)
+        }
+        liveChart.setData(BalancerState.history)
+        // Usage changes slowly and rebuilding the list every second would make it flicker.
+        if (ticks++ % USAGE_REFRESH_TICKS == 0) renderUsage()
+    }
+
+    private fun runningText(count: Int) =
+        if (count == 0) getString(R.string.status_waiting) else resources.getQuantityString(R.plurals.status_running, count, count)
+
+    private fun showPower(phase: BalancerState.Phase) {
+        val (text, color) = when (phase) {
+            BalancerState.Phase.OFF -> R.string.start to Ui.ACCENT
+            BalancerState.Phase.PAUSED -> R.string.stop to Ui.WARNING
+            else -> R.string.stop to Ui.SUCCESS
+        }
+        power.setText(text)
+        power.setTextColor(if (phase == BalancerState.Phase.PAUSED) Color.BLACK else Ui.TEXT)
+        power.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+            setStroke(dp(8), Color.argb(0x55, Color.red(color), Color.green(color), Color.blue(color)))
+        }
     }
 
     private fun renderUsage() {
-        val sum = UsageStore.summary(periodDays[period])
-        chips.forEachIndexed { i, c ->
-            c.background = round(if (i == period) ACCENT else CARD, 18)
+        val days = PERIODS[period]
+        val summary = UsageStore.summary(days)
+        chips.forEachIndexed { i, chip ->
+            chip.background = Ui.shape(this, if (i == period) Ui.ACCENT else Ui.CARD, 18)
+            chip.isSelected = i == period
         }
-        usageTotal.text = getString(
-            R.string.usage_total,
-            Formatter.formatFileSize(this, sum.wifi + sum.cell),
-            Formatter.formatFileSize(this, sum.wifi),
-            Formatter.formatFileSize(this, sum.cell),
-        )
-        val series = UsageStore.series(periodDays[period])
-        chart.setData(series.first, series.second, series.third, getString(R.string.wifi), getString(R.string.mobile))
+        usageTotal.text = usageText(summary.totals)
+        val today = LocalDate.now()
+        val first = today.minusDays(days - 1L)
+        val labels = if (days == 1) {
+            listOf("00:00", "24:00")
+        } else {
+            listOf("${first.monthValue}/${first.dayOfMonth}", "${today.monthValue}/${today.dayOfMonth}")
+        }
+        usageChart.setData(UsageStore.series(days), labels)
+
         sitesBox.removeAllViews()
-        totalSites = sum.sites.size
-        moreBtn.visibility = if (totalSites > INITIAL_SITES) View.VISIBLE else View.GONE
-        moreBtn.setText(if (visibleSites >= totalSites) R.string.collapse else R.string.details)
-        if (sum.sites.isEmpty()) {
-            sitesBox.addView(label(getString(R.string.no_usage), 13f, TEXT_DIM).apply { setPadding(0, dp(6), 0, dp(6)) })
+        totalSites = summary.sites.size
+        moreButton.visibility = if (totalSites > INITIAL_SITES) View.VISIBLE else View.GONE
+        moreButton.setText(if (visibleSites >= totalSites) R.string.collapse else R.string.details)
+        if (summary.sites.isEmpty()) {
+            sitesBox.addView(Ui.label(this, getString(R.string.no_usage), 13f, Ui.TEXT_DIM))
             return
         }
-        val max = sum.sites.first().second.toFloat().coerceAtLeast(1f)
-        for ((name, bytes) in sum.sites.take(visibleSites)) {
-            val row = LinearLayout(this).apply { setPadding(0, dp(6), 0, dp(6)); orientation = LinearLayout.VERTICAL }
-            val line = LinearLayout(this)
-            line.addView(label(name, 14f, Color.WHITE), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            line.addView(label(Formatter.formatFileSize(this, bytes), 14f, CYAN, true))
-            row.addView(line)
-            val track = FrameLayout(this).apply { background = round(0x22FFFFFF, 3) }
-            val fill = View(this).apply { background = round(ACCENT, 3) }
-            track.addView(fill, FrameLayout.LayoutParams(0, dp(4)))
-            track.post { fill.layoutParams = fill.layoutParams.apply { width = (track.width * bytes / max).toInt() } }
-            row.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(4) })
-            sitesBox.addView(row)
-        }
+        val max = summary.sites.first().second.coerceAtLeast(1L).toFloat()
+        for ((name, bytes) in summary.sites.take(visibleSites)) sitesBox.addView(siteRow(name, bytes, bytes / max), Ui.fill(this, top = 6))
     }
 
-    private fun size(bytes: Long) = Formatter.formatFileSize(this, maxOf(0L, bytes)) + "/s"
-
-    private fun update(card: NetCard, available: Boolean, down: Long, up: Long, conns: Int, share: Float) {
-        card.state.text = if (available) "●" else getString(R.string.network_missing)
-        card.state.setTextColor(if (available) GREEN else TEXT_DIM)
-        card.down.text = "↓ " + size(down)
-        card.up.text = "↑ " + size(up)
-        card.conns.text = getString(R.string.connections, conns)
-        val track = card.bar.parent as View
-        card.bar.layoutParams = (card.bar.layoutParams as FrameLayout.LayoutParams).apply {
-            width = (track.width * share).toInt()
+    /** Total and per-network usage; the coloured dots are the legend of the chart above. */
+    private fun usageText(totals: Map<LinkKind, Long>): CharSequence {
+        val text = SpannableStringBuilder(getString(R.string.usage_total, Ui.size(this, totals.values.sum())))
+        for ((kind, bytes) in totals) {
+            text.append('\n')
+            val start = text.length
+            text.append("● ")
+            text.setSpan(ForegroundColorSpan(kind.color), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.append(getString(R.string.usage_part, getString(kind.label), Ui.size(this, bytes)))
         }
-        card.root.alpha = if (available) 1f else 0.5f
+        return text
     }
 
-    private val tick = object : Runnable {
-        override fun run() {
-            val now = longArrayOf(Stats.wifiDown.get(), Stats.wifiUp.get(), Stats.cellDown.get(), Stats.cellUp.get())
-            val wd = now[0] - last[0]
-            val cd = now[2] - last[2]
-            val sum = (wd + cd).coerceAtLeast(1L)
-            update(wifiCard, Stats.wifiAvailable, wd, now[1] - last[1], Stats.wifiConns.get(), wd.toFloat() / sum)
-            update(cellCard, Stats.cellAvailable, cd, now[3] - last[3], Stats.cellConns.get(), cd.toFloat() / sum)
-            totalValue.text = size(wd + cd)
-            val running = Stats.running
-            status.setText(if (running) R.string.status_running else R.string.status_stopped)
-            power.setText(if (running) R.string.stop else R.string.start)
-            power.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (running) GREEN else ACCENT)
-                setStroke(dp(8), if (running) 0x5534D399 else 0x554C6FFF)
-            }
-            renderUsage()
-            last = now
-            handler.postDelayed(this, 1000)
-        }
+    private fun siteRow(name: String, bytes: Long, share: Float): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val line = LinearLayout(this)
+        line.addView(Ui.label(this, name, 14f), Ui.weight())
+        line.addView(Ui.label(this, Ui.size(this, bytes), 14f, LinkKind.WIFI.color, bold = true))
+        row.addView(line)
+        val track = FrameLayout(this).apply { background = Ui.shape(this@MainActivity, Ui.BORDER, 3) }
+        val fill = View(this).apply { background = Ui.shape(this@MainActivity, Ui.ACCENT, 3) }
+        track.addView(fill, FrameLayout.LayoutParams(0, dp(4)))
+        track.post { fill.layoutParams = fill.layoutParams.apply { width = (track.width * share).toInt() } }
+        row.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(4) })
+        return row
     }
 
     companion object {
         private const val REQUEST_VPN = 1
+        private const val REQUEST_NOTIFICATIONS = 2
         private const val INITIAL_SITES = 10
         private const val SITES_STEP = 10
-        private val BG_TOP = Color.parseColor("#141C4F")
-        private val BG_BOTTOM = Color.parseColor("#070B22")
-        private val CARD = Color.parseColor("#1A2260")
-        private val TEXT_DIM = Color.parseColor("#9AA5D6")
-        private val CYAN = Color.parseColor("#2EE6D6")
-        private val ORANGE = Color.parseColor("#FFB02E")
-        private val GREEN = Color.parseColor("#22C55E")
-        private val ACCENT = Color.parseColor("#4C6FFF")
+        private const val USAGE_REFRESH_TICKS = 5
+        private val PERIODS = intArrayOf(1, 7, 30)
+        private val CAPS = intArrayOf(0, 100, 500, 1000, 2000, 5000)
     }
 }

@@ -1,4 +1,4 @@
-package com.loadbalancer.app
+package com.loadbalancer.app.engine
 
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -62,7 +62,7 @@ object Packets {
 
     fun tcp(
         src: Int, dst: Int, srcPort: Int, dstPort: Int, seq: Int, ack: Int, flags: Int,
-        payload: ByteArray?, pOff: Int, pLen: Int, mssOption: Boolean,
+        payload: ByteArray? = null, pOff: Int = 0, pLen: Int = 0, mssOption: Boolean = false, window: Int = 65535,
     ): ByteArray {
         val hdr = if (mssOption) 24 else 20
         val total = 20 + hdr + pLen
@@ -75,7 +75,7 @@ object Packets {
         put32(b, t + 8, ack)
         b[t + 12] = ((hdr / 4) shl 4).toByte()
         b[t + 13] = flags.toByte()
-        put16(b, t + 14, 65535)
+        put16(b, t + 14, window)
         if (mssOption) {
             b[t + 20] = 2
             b[t + 21] = 4
