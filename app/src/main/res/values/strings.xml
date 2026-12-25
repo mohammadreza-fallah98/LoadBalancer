@@ -36,6 +36,7 @@
     <string name="down_value">↓ %1$s</string>
     <string name="up_value">↑ %1$s</string>
     <string name="connections">Connections: %1$d</string>
+    <string name="connections_ipv6">Connections: %1$d · IPv6</string>
     <string name="notification_network">%1$s ↓ %2$s/s</string>
     <string name="live_title">Last 60 seconds</string>
 
@@ -55,6 +56,8 @@
     <string name="speed_based_help">Faster networks get more connections. Turn off for an even split.</string>
     <string name="network_dns">Use each network\'s own DNS</string>
     <string name="network_dns_help">Turn on if sites do not open: some providers block 1.1.1.1 and 8.8.8.8.</string>
+    <string name="ipv6_everywhere">IPv6 only when every network has it</string>
+    <string name="ipv6_everywhere_help">Turn on if traffic stays on one network. Sites that only have IPv6 then do not open.</string>
     <string name="auto_pause">Pause with one network</string>
     <string name="auto_pause_help">Saves battery: merging stops when there is nothing to merge and resumes by itself. Usage is not counted while paused.</string>
     <string name="start_on_boot">Start with the phone</string>

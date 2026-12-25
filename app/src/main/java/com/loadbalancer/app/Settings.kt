@@ -15,6 +15,10 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("network_dns", false)
         set(value) = prefs.edit().putBoolean("network_dns", value).apply()
 
+    var ipv6OnlyIfEverywhere: Boolean
+        get() = prefs.getBoolean("ipv6_everywhere", false)
+        set(value) = prefs.edit().putBoolean("ipv6_everywhere", value).apply()
+
     var autoPause: Boolean
         get() = prefs.getBoolean("auto_pause", false)
         set(value) = prefs.edit().putBoolean("auto_pause", value).apply()

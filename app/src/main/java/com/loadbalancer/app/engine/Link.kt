@@ -1,6 +1,7 @@
 package com.loadbalancer.app.engine
 
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicLong
 
@@ -14,21 +15,39 @@ interface LinkBinder {
     fun bind(socket: DatagramSocket)
 }
 
-/** An IPv4 subnet the network is directly connected to. */
-data class Subnet(val address: Int, val prefix: Int) {
-    operator fun contains(ip: Int): Boolean {
-        if (prefix !in 1..32) return false
-        val mask = -1 shl (32 - prefix)
-        return ip and mask == address and mask
+/** An IPv4 or IPv6 subnet the network is directly connected to. */
+data class Subnet(val address: InetAddress, val prefix: Int) {
+    operator fun contains(ip: InetAddress): Boolean {
+        val own = address.address
+        val other = ip.address
+        if (own.size != other.size || prefix !in 1..own.size * 8) return false
+        val whole = prefix / 8
+        for (i in 0 until whole) if (own[i] != other[i]) return false
+        if (prefix % 8 == 0) return true
+        val mask = 0xff shl (8 - prefix % 8)
+        return own[whole].toInt() and mask == other[whole].toInt() and mask
     }
 }
 
 /** One usable network. Byte counters are lock-free; the fields marked internal belong to [Scheduler]. */
 class Link(val id: String, val kind: LinkKind, val binder: LinkBinder) {
     @Volatile var subnets: List<Subnet> = emptyList()
-    @Volatile var dnsServers: List<Int> = emptyList()
+    @Volatile var dnsServers: List<InetAddress> = emptyList()
     @Volatile var bandwidthHintKbps = 0
-    @Volatile var health = Health.CHECKING
+
+    /** Whether the network has a global IPv6 address. */
+    @Volatile var hasIpv6 = false
+    @Volatile var ipv4Health = Health.CHECKING
+    @Volatile var ipv6Health = Health.CHECKING
+
+    /** The better of both families, for the screen and for counting working networks. */
+    val health: Health
+        get() = when {
+            !hasIpv6 -> ipv4Health
+            ipv4Health == Health.ONLINE || ipv6Health == Health.ONLINE -> Health.ONLINE
+            ipv4Health == Health.CHECKING || ipv6Health == Health.CHECKING -> Health.CHECKING
+            else -> Health.OFFLINE
+        }
 
     /** Switched off by the user. */
     @Volatile var enabled = true

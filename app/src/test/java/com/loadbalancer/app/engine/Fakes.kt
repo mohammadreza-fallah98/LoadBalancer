@@ -1,6 +1,7 @@
 package com.loadbalancer.app.engine
 
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.Socket
 
 /** Loopback stands in for every network in tests, so there is nothing to pin. */
@@ -11,8 +12,18 @@ object NoBinding : LinkBinder {
 }
 
 fun link(id: String, kind: LinkKind = LinkKind.WIFI, health: Health = Health.ONLINE) =
-    Link(id, kind, NoBinding).also { it.health = health }
+    Link(id, kind, NoBinding).also { it.ipv4Health = health }
 
-fun ip(a: Int, b: Int, c: Int, d: Int) = (a shl 24) or (b shl 16) or (c shl 8) or d
+fun Link.withIpv6(health: Health = Health.ONLINE) = also {
+    it.hasIpv6 = true
+    it.ipv6Health = health
+}
+
+fun ip(a: Int, b: Int, c: Int, d: Int): InetAddress =
+    InetAddress.getByAddress(byteArrayOf(a.toByte(), b.toByte(), c.toByte(), d.toByte()))
+
+/** An address literal, so nothing is looked up. */
+fun ip6(literal: String): InetAddress = InetAddress.getByName(literal)
 
 val LOOPBACK = ip(127, 0, 0, 1)
+val LOOPBACK6 = ip6("::1")

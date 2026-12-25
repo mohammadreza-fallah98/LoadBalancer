@@ -77,7 +77,8 @@ class NetworkCard(private val context: Context, private val kind: LinkKind, priv
         state.setTextColor(color)
         down.text = context.getString(R.string.down_value, Ui.speed(context, status?.down ?: 0))
         up.text = context.getString(R.string.up_value, Ui.speed(context, status?.up ?: 0))
-        connections.text = context.getString(R.string.connections, status?.connections ?: 0)
+        val label = if (status?.ipv6 == true) R.string.connections_ipv6 else R.string.connections
+        connections.text = context.getString(label, status?.connections ?: 0)
         bar.layoutParams = bar.layoutParams.apply { width = (track.width * share).toInt() }
         view.alpha = if (enabled && (!running || status != null)) 1f else 0.6f
     }

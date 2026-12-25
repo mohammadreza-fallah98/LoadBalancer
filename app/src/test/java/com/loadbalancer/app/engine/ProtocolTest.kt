@@ -9,6 +9,7 @@ import org.junit.Test
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executor
@@ -41,6 +42,70 @@ class PacketsTest {
     }
 }
 
+class Ipv6PacketsTest {
+    private val app = ip6("fd00:6c62::2")
+    private val server = ip6("2001:db8::1")
+
+    /** Sum of the IPv6 pseudo header, written out independently of the code under test. */
+    private fun pseudo(protocol: Int, length: Int): Long {
+        val addresses = app.address + server.address
+        return (protocol + length).toLong() + (0 until 32 step 2).sumOf { Packets.get16(addresses, it).toLong() }
+    }
+
+    @Test
+    fun tcp_overIpv6_hasAValidChecksumAndParses() {
+        val packet = Packets.tcp(app, server, 1234, 443, 1, 2, Packets.ACK, "hi".toByteArray(), 0, 2)
+
+        val header = Packets.parse(packet, packet.size)!!
+
+        assertEquals(listOf(app, server), listOf(header.source, header.destination))
+        assertEquals(listOf(Packets.PROTOCOL_TCP, 40, 62), listOf(header.protocol, header.offset, header.total))
+        assertEquals(0, Packets.checksum(packet, 40, 22, pseudo(Packets.PROTOCOL_TCP, 22)))
+    }
+
+    @Test
+    fun parse_optionsHeaderBeforeUdp_findsTheTransport() {
+        val plain = Packets.udp(app, server, 5, 6, byteArrayOf(1), 1)
+        val options = byteArrayOf(17, 0, 1, 4, 0, 0, 0, 0)
+        val packet = plain.copyOfRange(0, 40) + options + plain.copyOfRange(40, plain.size)
+        packet[6] = 60
+        Packets.put16(packet, 4, packet.size - 40)
+
+        val header = Packets.parse(packet, packet.size)!!
+
+        assertEquals(listOf(Packets.PROTOCOL_UDP, 48), listOf(header.protocol, header.offset))
+    }
+
+    @Test
+    fun parse_fragmentOrTruncated_returnsNull() {
+        val fragment = Packets.udp(app, server, 5, 6, ByteArray(16), 16).also { it[6] = 44 }
+
+        assertNull(Packets.parse(fragment, fragment.size))
+        assertNull(Packets.parse(fragment, 30))
+    }
+
+    @Test
+    fun unreachable6_quotesThePacketWithAValidChecksum() {
+        val original = Packets.udp(app, server, 5, 6, ByteArray(2000), 2000)
+
+        val reply = Packets.unreachable6(original, original.size, server, app)
+
+        assertEquals(1280, reply.size)
+        assertEquals(listOf(1, 4), listOf(reply[40].toInt(), reply[41].toInt()))
+        assertEquals(0, Packets.checksum(reply, 40, reply.size - 40, pseudo(Packets.PROTOCOL_ICMPV6, reply.size - 40)))
+        assertTrue(Packets.parse(reply, reply.size)!!.destination is Inet6Address)
+    }
+
+    @Test
+    fun subnet_matchesByPrefix() {
+        val subnet = Subnet(ip6("2001:db8:1::5"), 64)
+
+        assertTrue(ip6("2001:db8:1::ff") in subnet)
+        assertFalse(ip6("2001:db8:2::ff") in subnet)
+        assertFalse(ip(10, 0, 0, 1) in subnet)
+    }
+}
+
 class DomainMapTest {
     @Test
     fun baseDomain_keepsTheRegisteredName() {
@@ -64,6 +129,19 @@ class DomainMapTest {
         DomainMap.learnFromDns(reply, reply.size)
 
         assertEquals("site.org", DomainMap.name(ip(203, 0, 113, 9)))
+    }
+
+    @Test
+    fun learnFromDns_recordsAnIpv6Answer() {
+        val address = ip6("2001:db8::77")
+        val answer = byteArrayOf(0xc0.toByte(), 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16) + address.address
+        val reply = HealthProbe.dnsQuery(8, "cdn.six.net") + answer
+        reply[2] = 0x81.toByte()
+        reply[7] = 1
+
+        DomainMap.learnFromDns(reply, reply.size)
+
+        assertEquals("six.net", DomainMap.name(address))
     }
 }
 
@@ -117,7 +195,11 @@ class ProberTest {
     private val scheduler = Scheduler(clock = { now })
     private val reachable = mutableMapOf("wifi" to true, "cell" to true)
     private val checked = mutableListOf<String>()
-    private val prober = Prober(scheduler, Executor { it.run() }, { checked.add(it.id); reachable.getValue(it.id) }) { now }
+    private var ipv6Reachable = true
+    private val prober = Prober(
+        scheduler, Executor { it.run() },
+        { link, ipv6 -> if (ipv6) ipv6Reachable else { checked.add(link.id); reachable.getValue(link.id) } },
+    ) { now }
     private val wifi = link("wifi", health = Health.CHECKING)
     private val cell = link("cell", LinkKind.CELLULAR, Health.CHECKING)
 
@@ -130,6 +212,16 @@ class ProberTest {
         prober.tick()
 
         assertEquals(Health.ONLINE to Health.OFFLINE, wifi.health to cell.health)
+    }
+
+    @Test
+    fun tick_brokenIpv6_doesNotMarkTheNetworkDead() {
+        scheduler.add(wifi.withIpv6(Health.CHECKING))
+        ipv6Reachable = false
+
+        prober.tick()
+
+        assertEquals(listOf(Health.ONLINE, Health.OFFLINE, Health.ONLINE), listOf(wifi.ipv4Health, wifi.ipv6Health, wifi.health))
     }
 
     @Test

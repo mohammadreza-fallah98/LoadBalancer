@@ -2,7 +2,6 @@ package com.loadbalancer.app.engine
 
 import java.io.IOException
 import java.net.ConnectException
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -94,11 +93,10 @@ internal class TcpSession(private val core: Forwarder, private val key: FlowKey,
         val virtual = key.destinationIp == core.dns.virtualServer
         // The VPN's resolver only speaks plain DNS; refusing the rest makes Android fall back at once.
         if (virtual && key.destinationPort != Forwarder.DNS_PORT) return false
-        val group = core.owner.owner(Forwarder.PROTOCOL_TCP, key.sourceIp, key.sourcePort, key.destinationIp, key.destinationPort)
-            ?: "ip:${key.destinationIp}"
+        val group = core.owner.owner(Packets.PROTOCOL_TCP, key) ?: "ip:${key.destinationIp.hostAddress}"
         val tried = HashSet<Link>()
         while (!closed) {
-            val claim = core.scheduler.acquire(key.destinationIp, group, tried) ?: return false
+            val claim = core.scheduler.acquire(key.destinationIp.takeUnless { virtual }, group, tried) ?: return false
             tried.add(claim.link)
             val attempt = Socket()
             lease = claim
@@ -107,8 +105,7 @@ internal class TcpSession(private val core: Forwarder, private val key: FlowKey,
                 claim.link.binder.bind(attempt)
                 attempt.tcpNoDelay = true
                 remoteIp = if (virtual) core.dns.serverFor(claim.link, key.sourcePort) else key.destinationIp
-                val address = InetAddress.getByAddress(Packets.ipBytes(remoteIp))
-                attempt.connect(InetSocketAddress(address, key.destinationPort), CONNECT_TIMEOUT)
+                attempt.connect(InetSocketAddress(remoteIp, key.destinationPort), CONNECT_TIMEOUT)
                 claim.connected()
                 // Closed while the link was being claimed: close() did not see it, so free it here.
                 if (closed) {

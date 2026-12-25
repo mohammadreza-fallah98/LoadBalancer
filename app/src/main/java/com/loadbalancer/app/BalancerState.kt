@@ -9,6 +9,7 @@ object BalancerState {
 
     data class NetworkStatus(
         val kind: LinkKind, val health: Health, val down: Long, val up: Long, val connections: Int, val capped: Boolean,
+        val ipv6: Boolean,
     )
 
     @Volatile var phase = Phase.OFF

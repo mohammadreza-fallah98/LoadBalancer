@@ -1,5 +1,7 @@
 package com.loadbalancer.app.engine
 
+import java.net.Inet6Address
+import java.net.InetAddress
 import kotlin.math.exp
 import kotlin.random.Random
 
@@ -12,6 +14,9 @@ class Scheduler(private val clock: () -> Long = System::currentTimeMillis, priva
 
     /** false splits new flows evenly instead of following measured speed. */
     @Volatile var speedBased = true
+
+    /** true carries IPv6 only while every working network has it, so nothing is funnelled onto a few. */
+    @Volatile var ipv6OnlyIfEverywhere = false
 
     @Synchronized
     fun add(link: Link) {
@@ -35,13 +40,16 @@ class Scheduler(private val clock: () -> Long = System::currentTimeMillis, priva
 
     /**
      * Claims a network for a flow to [destination], or returns null when there is none left.
+     * A null destination means any network will do (the VPN's own resolver address).
      * Flows of the same [group] (one app) are spread over the networks.
      */
     @Synchronized
-    fun acquire(destination: Int, group: String? = null, exclude: Set<Link> = emptySet()): Lease? {
-        val usable = links.values.filter { it.enabled && it !in exclude }
+    fun acquire(destination: InetAddress?, group: String? = null, exclude: Set<Link> = emptySet()): Lease? {
+        val ipv6 = destination is Inet6Address
+        if (ipv6 && ipv6OnlyIfEverywhere && !ipv6Everywhere()) return null
+        val usable = links.values.filter { it.enabled && it !in exclude && (!ipv6 || it.hasIpv6) }
         if (usable.isEmpty()) return null
-        val best = local(destination, usable) ?: choose(preferred(destination, usable), group)
+        val best = destination?.let { local(it, usable) } ?: choose(preferred(destination, usable), group)
         val lease = Lease(best, group, clock())
         best.leases.add(lease)
         best.connections = best.leases.size
@@ -105,23 +113,32 @@ class Scheduler(private val clock: () -> Long = System::currentTimeMillis, priva
     }
 
     /** A destination on a network's own subnet (router page, printer) is reachable only through it. */
-    private fun local(destination: Int, usable: List<Link>): Link? = usable
+    private fun local(destination: InetAddress, usable: List<Link>): Link? = usable
         .filter { it.kind != LinkKind.CELLULAR }
         .mapNotNull { link -> link.subnets.filter { destination in it }.maxOfOrNull { it.prefix }?.let { link to it } }
         .maxByOrNull { it.second }?.first
 
-    private fun preferred(destination: Int, usable: List<Link>): List<Link> {
-        val pool = if (isPrivate(destination)) usable.filter { it.kind != LinkKind.CELLULAR }.ifEmpty { usable } else usable
-        val bestRank = pool.minOf(::rank)
-        return pool.filter { rank(it) == bestRank }
+    private fun preferred(destination: InetAddress?, usable: List<Link>): List<Link> {
+        val private = destination != null && isPrivate(destination)
+        val pool = if (private) usable.filter { it.kind != LinkKind.CELLULAR }.ifEmpty { usable } else usable
+        val ipv6 = destination is Inet6Address
+        val bestRank = pool.minOf { rank(it, ipv6) }
+        return pool.filter { rank(it, ipv6) == bestRank }
     }
 
-    private fun rank(link: Link) = when {
-        link.health == Health.OFFLINE -> 4
-        link.capped -> if (link.health == Health.ONLINE) 2 else 3
-        link.health == Health.ONLINE -> 0
-        else -> 1
+    private fun rank(link: Link, ipv6: Boolean): Int {
+        val health = if (ipv6) link.ipv6Health else link.ipv4Health
+        return when {
+            health == Health.OFFLINE -> 4
+            link.capped -> if (health == Health.ONLINE) 2 else 3
+            health == Health.ONLINE -> 0
+            else -> 1
+        }
     }
+
+    private fun ipv6Everywhere() = links.values
+        .filter { it.enabled && it.health != Health.OFFLINE }
+        .all { it.hasIpv6 && it.ipv6Health != Health.OFFLINE }
 
     private fun choose(pool: List<Link>, group: String?): Link {
         val now = clock()
@@ -161,9 +178,12 @@ class Scheduler(private val clock: () -> Long = System::currentTimeMillis, priva
         private const val FALL_SECONDS = 30.0
         private const val RECOVERY = 1.03
 
-        fun isPrivate(ip: Int): Boolean {
-            val first = ip ushr 24
-            val second = (ip ushr 16) and 255
+        fun isPrivate(address: InetAddress): Boolean {
+            val bytes = address.address
+            val first = bytes[0].toInt() and 0xff
+            val second = bytes[1].toInt() and 0xff
+            // IPv6: unique local (fc00::/7) and link-local (fe80::/10).
+            if (bytes.size == 16) return first and 0xfe == 0xfc || (first == 0xfe && second and 0xc0 == 0x80)
             return first == 10 || (first == 172 && second in 16..31) || (first == 192 && second == 168) || (first == 169 && second == 254)
         }
     }

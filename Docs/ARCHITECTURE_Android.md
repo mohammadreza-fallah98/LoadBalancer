@@ -74,9 +74,11 @@ flowchart LR
 | جزء | آدرس / مقصد | محل تنظیم |
 |---|---|---|
 | TUN | `10.111.222.2/32` | `BalancerVpnService.TUN_ADDRESS` |
+| TUN (IPv6) | `fd00:6c62::2/128` | `BalancerVpnService.TUN_ADDRESS_IPV6` |
 | DNS مجازی | `10.111.222.1:53` | `BalancerVpnService.VIRTUAL_DNS` |
 | DNS عمومی | `1.1.1.1:53` · `8.8.8.8:53` | `BalancerVpnService.PUBLIC_DNS` |
 | بررسی اینترنت | `1.1.1.1:443` · `8.8.8.8:443` | `HealthProbe.DEFAULT_TARGETS` |
+| بررسی IPv6 | `[2606:4700:4700::1111]:443` · `[2001:4860:4860::8888]:443` | `HealthProbe.DEFAULT_IPV6_TARGETS` |
 
 ## ۰-ج. فایل‌های build/اجرا
 
@@ -110,7 +112,7 @@ app/src/main/java/com/loadbalancer/app/
     Forwarder.kt     ورود بسته‌ها، DnsRoute، رابط‌ها
     TcpSession.kt    TCP + SendBuffer
     UdpFlow.kt       UDP
-    Packets.kt       ساخت IP/TCP/UDP
+    Packets.kt       خواندن و ساخت IPv4/IPv6، TCP، UDP، ICMPv6
     DomainMap.kt     IP ← نام سایت (DNS و SNI)
     UsageData.kt     مدل مصرف
   BalancerVpnService.kt   چرخه‌ی عمر و تیک یک‌ثانیه‌ای
@@ -132,6 +134,8 @@ app/src/test/java/…/engine/   تست‌های موتور
 
 ### ۱۱.۲ انتخاب شبکه (`Scheduler.acquire`)
 
+مقصد `null` یعنی «هر شبکه‌ای» (آدرس DNS مجازی VPN). بدون آن، چون این آدرس خصوصی است، هیچ پرسش DNS روی سیم‌کارت نمی‌رفت.
+
 ۱. مقصد روی subnet مستقیم یک شبکه‌ی غیر-سیم‌کارت ⇒ همان شبکه.
 ۲. مقصد خصوصی (10/8، 172.16/12، 192.168/16، 169.254/16) ⇒ سیم‌کارت کنار می‌رود اگر گزینه‌ی دیگری باشد.
 ۳. بهترین رتبه: `ONLINE` ← `CHECKING` ← `ONLINE` و پر از سقف ← `CHECKING` و پر ← `OFFLINE`.
@@ -140,7 +144,20 @@ app/src/test/java/…/engine/   تست‌های موتور
 
 وزن = سرعت اندازه‌گیری‌شده نسبت به سریع‌ترین (کف 0.5). تا همه اندازه‌گیری نشده‌اند از تخمین پهنای باند اندروید استفاده می‌شود. شبکه‌ی دارای سقف سرعت می‌تواند تا 0.05 پایین بیاید.
 
+### ۱۱.۲-الف IPv6
+
+- آدرس‌ها همه‌جا `InetAddress` هستند و خانواده‌ی بسته‌ی پاسخ از روی آدرس تعیین می‌شود.
+- اتصال IPv6 فقط به شبکه‌ای می‌رود که آدرس global IPv6 دارد (`Link.hasIpv6`). اگر نباشد TCP با RST و UDP با ICMPv6 port unreachable فوراً رد می‌شود تا برنامه به IPv4 برگردد.
+- آدرس TUN از نوع unique local است تا اندروید برای سایت‌های دوگانه IPv4 را ترجیح دهد (RFC 6724)؛ این روش از net-merge گرفته شده و روی گوشی تأیید نشده.
+- `ipv6OnlyIfEverywhere`: تا همه‌ی شبکه‌های سالم IPv6 نداشته باشند IPv6 رد می‌شود.
+- اگر سیستم تنظیم IPv6 تونل را نپذیرد، TUN فقط با IPv4 ساخته می‌شود.
+- از extension headerها فقط hop-by-hop، routing و destination options رد می‌شوند؛ fragment دور ریخته می‌شود.
+
+**Files:** `engine/Packets.kt`، `engine/Scheduler.kt`، `engine/Forwarder.kt`، `BalancerVpnService.kt`
+
 ### ۱۱.۳ سلامت (`Prober`)
+
+IPv4 و IPv6 جدا بررسی می‌شوند (`ipv4Health`، `ipv6Health`) و `health` بهترِ آن دو است.
 
 `CHECKING` فوری، `ONLINE` هر ۱۵ ثانیه (و اصلاً نه وقتی داده می‌رسد)، `OFFLINE` هر ۴ ثانیه. بررسی: TCP به ۴۴۳، و اگر نشد پرسش DNS تصادفی از DNS خود شبکه (برای شبکه‌هایی که آدرس‌های عمومی را می‌بندند). شبکه‌ی پرترافیک با یک بررسی ناموفق `OFFLINE` نمی‌شود.
 
@@ -192,6 +209,7 @@ app/src/test/java/…/engine/   تست‌های موتور
 |---|---|---|
 | `speed_based` | true | تقسیم بر اساس سرعت |
 | `network_dns` | false | DNS خود هر شبکه |
+| `ipv6_everywhere` | false | IPv6 فقط وقتی همه‌ی شبکه‌ها دارند |
 | `auto_pause` | false | توقف با یک شبکه |
 | `start_on_boot` | false | اجرا با روشن‌شدن |
 | `mobile_cap_mb` | 0 | سقف روزانه (0 = ندارد) |
@@ -208,7 +226,7 @@ app/src/test/java/…/engine/   تست‌های موتور
 
 ## ۱۸. تست
 
-JUnit 4 روی JVM، نام `<unit>_<scenario>_<expected>`؛ ۵۲ تست در `SchedulerTest`، `PolicyTest`، `ProtocolTest` و `ForwarderTest` (بسته‌ی خام TCP/UDP در برابر سرور محلی، شامل گم‌شدن بسته و آپلود کند).
+JUnit 4 روی JVM، نام `<unit>_<scenario>_<expected>`؛ ۶۹ تست در `SchedulerTest`، `PolicyTest`، `ProtocolTest` و `ForwarderTest` (بسته‌ی خام TCP/UDP در برابر سرور محلی، شامل گم‌شدن بسته و آپلود کند).
 
 ```
 gradlew testDebugUnitTest
@@ -238,7 +256,7 @@ gradlew testDebugUnitTest
 | شکاف | اثر | راه‌حل پیشنهادی |
 |---|---|---|
 | روی گوشی واقعی تست نشده | رفتار VpnService، چند شبکه، کاشی و boot تأیید نشده | تست دستی روی گوشی با وای‌فای + سیم‌کارت |
-| IPv6 از تونل رد نمی‌شود | سایت فقط-IPv6 باز نمی‌شود | پشتیبانی IPv6 در `Packets` و `Forwarder` |
+| IPv6 فقط روی loopback تست شده | ترجیح IPv4، تشخیص IPv6 شبکه و 464XLAT تأیید نشده | تست روی گوشی |
 | ICMP و fragment رد می‌شوند | ping کار نمی‌کند | — |
 | مصرف هنگام توقف خودکار شمرده نمی‌شود | آمار و سقف روزانه کمتر از واقع | خواندن `NetworkStatsManager` |
 | کلاس‌های اندرویدی و خواندن/نوشتن `usage.json` تست ندارند | خطای آن‌ها دیر دیده می‌شود | تست instrumented |
@@ -248,4 +266,5 @@ gradlew testDebugUnitTest
 
 | تاریخ | تغییر | breaking؟ |
 |---|---|---|
+| 2026-12-25 | 1.1: عبور IPv6 از تونل؛ رفع نرفتن پرسش DNS روی سیم‌کارت | خیر |
 | 2026-12-25 | 1.1: کابل شبکه و بلوتوث، بررسی سلامت، وزن سرعت، سقف‌ها، توقف خودکار، کاشی، boot؛ رفع busy loop خواندن TUN، نشت حافظه‌ی آپلود، ارسال دوباره، شمارنده‌ی اتصال | خیر (مصرف قدیمی خوانده می‌شود) |

@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.net.Inet6Address
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -19,15 +20,17 @@ import kotlin.concurrent.thread
 import kotlin.random.Random
 
 private val APP_IP = ip(10, 111, 222, 2)
+private val APP_IP6 = ip6("fd00:6c62::2")
 private val RESOLVER = ip(10, 111, 222, 1)
 private val localhost: InetAddress = InetAddress.getByName("127.0.0.1")
 
 private class Segment(packet: ByteArray) {
-    val flags = packet[33].toInt() and 0xff
-    val seq = Packets.get32(packet, 24)
-    val ack = Packets.get32(packet, 28)
-    val window = Packets.get16(packet, 34)
-    val payload = packet.copyOfRange(20 + ((packet[32].toInt() and 0xf0) shr 2), packet.size)
+    private val tcp = Packets.parse(packet, packet.size)!!.offset
+    val flags = packet[tcp + 13].toInt() and 0xff
+    val seq = Packets.get32(packet, tcp + 4)
+    val ack = Packets.get32(packet, tcp + 8)
+    val window = Packets.get16(packet, tcp + 14)
+    val payload = packet.copyOfRange(tcp + ((packet[tcp + 12].toInt() and 0xf0) shr 2), packet.size)
 
     fun has(flag: Int) = flags and flag != 0
 }
@@ -56,15 +59,16 @@ class ForwarderTest {
         server?.close()
     }
 
-    private fun serve(handle: (Socket) -> Unit): Int {
-        val listening = ServerSocket(0, 8, localhost)
+    private fun serve(address: InetAddress = localhost, handle: (Socket) -> Unit): Int {
+        val listening = ServerSocket(0, 8, address)
         server = listening
         thread(isDaemon = true) { runCatching { listening.accept().use(handle) } }
         return listening.localPort
     }
 
-    private fun send(port: Int, flags: Int, seq: Int, ack: Int = 0, data: ByteArray = ByteArray(0), destination: Int = LOOPBACK) {
-        val packet = Packets.tcp(APP_IP, destination, APP_PORT, port, seq, ack, flags, data, 0, data.size)
+    private fun send(port: Int, flags: Int, seq: Int, ack: Int = 0, data: ByteArray = ByteArray(0), destination: InetAddress = LOOPBACK) {
+        val source = if (destination is Inet6Address) APP_IP6 else APP_IP
+        val packet = Packets.tcp(source, destination, APP_PORT, port, seq, ack, flags, data, 0, data.size)
         forwarder.onPacket(packet, packet.size)
     }
 
@@ -250,16 +254,89 @@ class ForwarderTest {
 
             assertNotNull(reply)
             assertEquals("ping", String(reply!!.copyOfRange(28, reply.size)))
-            assertEquals(LOOPBACK, Packets.get32(reply, 12))
-            assertEquals(APP_IP, Packets.get32(reply, 16))
+            assertEquals(LOOPBACK, Packets.address(reply, 12, 4))
+            assertEquals(APP_IP, Packets.address(reply, 16, 4))
             assertEquals(APP_PORT, Packets.get16(reply, 22))
         }
     }
 
     @Test
-    fun onPacket_shortOrIpv6_isIgnored() {
+    fun tcp_overIpv6_requestAndReply() {
+        wifi.withIpv6()
+        val port = serve(InetAddress.getByName("::1")) { it.getInputStream().copyTo(it.getOutputStream()) }
+        send(port, Packets.SYN, CLIENT_ISN, destination = LOOPBACK6)
+        val synAck = nextMatching { it.has(Packets.SYN) }
+
+        send(port, Packets.PSH or Packets.ACK, CLIENT_ISN + 1, synAck.seq + 1, "six".toByteArray(), LOOPBACK6)
+
+        assertEquals("six", String(nextMatching { it.payload.isNotEmpty() }.payload))
+    }
+
+    @Test
+    fun tcp_ipv6WithoutAnIpv6Network_isResetAtOnce() {
+        send(443, Packets.SYN, CLIENT_ISN, destination = LOOPBACK6)
+
+        assertTrue(next().has(Packets.RST))
+    }
+
+    @Test
+    fun udp_overIpv6_passesThrough() {
+        wifi.withIpv6()
+        DatagramSocket(InetSocketAddress(InetAddress.getByName("::1"), 0)).use { echo ->
+            thread(isDaemon = true) {
+                runCatching {
+                    val query = DatagramPacket(ByteArray(512), 512)
+                    echo.receive(query)
+                    echo.send(DatagramPacket(query.data, query.length, query.socketAddress))
+                }
+            }
+            val packet = Packets.udp(APP_IP6, LOOPBACK6, APP_PORT, echo.localPort, "ping".toByteArray(), 4)
+
+            forwarder.onPacket(packet, packet.size)
+            val reply = requireNotNull(received.poll(5, TimeUnit.SECONDS))
+
+            val header = Packets.parse(reply, reply.size)!!
+            assertEquals(listOf(LOOPBACK6, APP_IP6), listOf(header.source, header.destination))
+            assertEquals("ping", String(reply.copyOfRange(header.offset + 8, reply.size)))
+        }
+    }
+
+    @Test
+    fun udp_ipv6WithoutAnIpv6Network_answersUnreachable() {
+        val packet = Packets.udp(APP_IP6, LOOPBACK6, APP_PORT, 443, "quic".toByteArray(), 4)
+
+        forwarder.onPacket(packet, packet.size)
+        val reply = requireNotNull(received.poll(5, TimeUnit.SECONDS))
+
+        assertEquals(Packets.PROTOCOL_ICMPV6, reply[6].toInt())
+        assertEquals(listOf(1, 4), listOf(reply[40].toInt(), reply[41].toInt()))
+    }
+
+    @Test
+    fun udp_queryToTheResolver_usesMobileDataWhenWifiHasNoInternet() {
+        // Regression: the resolver address is private, which used to keep every query off mobile data.
+        val bound = mutableListOf<String>()
+        fun recording(id: String) = object : LinkBinder {
+            override fun bind(socket: Socket) = Unit
+
+            override fun bind(socket: DatagramSocket) {
+                bound.add(id)
+            }
+        }
+        scheduler.remove("wifi")
+        scheduler.add(Link("wifi", LinkKind.WIFI, recording("wifi")).also { it.ipv4Health = Health.OFFLINE })
+        scheduler.add(Link("cell", LinkKind.CELLULAR, recording("cell")).also { it.ipv4Health = Health.ONLINE })
+        val packet = Packets.udp(APP_IP, RESOLVER, APP_PORT, 53, ByteArray(12), 12)
+
+        forwarder.onPacket(packet, packet.size)
+
+        assertEquals(listOf("cell"), bound)
+    }
+
+    @Test
+    fun onPacket_shortOrUnknownVersion_isIgnored() {
         forwarder.onPacket(ByteArray(10), 10)
-        forwarder.onPacket(ByteArray(60).also { it[0] = 0x60 }, 60)
+        forwarder.onPacket(ByteArray(60).also { it[0] = 0x70 }, 60)
 
         assertTrue(received.isEmpty())
     }

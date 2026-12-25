@@ -57,7 +57,7 @@ class SchedulerTest {
         scheduler.add(cell)
 
         assertEquals("cell", scheduler.acquire(server)!!.link.id)
-        wifi.health = Health.ONLINE
+        wifi.ipv4Health = Health.ONLINE
         assertEquals("wifi", scheduler.acquire(server)!!.link.id)
     }
 
@@ -157,6 +157,54 @@ class SchedulerTest {
         }
 
         assertTrue((countPicks(20)["limited"] ?: 0) <= 1)
+    }
+
+    @Test
+    fun acquire_ipv6Destination_usesOnlyIpv6Networks() {
+        scheduler.add(link("wifi"))
+        scheduler.add(link("cell", LinkKind.CELLULAR).withIpv6())
+
+        val picks = (1..4).map { scheduler.acquire(ip6("2001:db8::1"))!!.link.id }.toSet()
+
+        assertEquals(setOf("cell"), picks)
+    }
+
+    @Test
+    fun acquire_ipv6WithoutAnyIpv6Network_returnsNull() {
+        scheduler.add(link("wifi"))
+
+        assertNull(scheduler.acquire(ip6("2001:db8::1")))
+    }
+
+    @Test
+    fun acquire_ipv6OnlyIfEverywhere_refusesWhileANetworkLacksIt() {
+        val cell = link("cell", LinkKind.CELLULAR).withIpv6()
+        val wifi = link("wifi")
+        scheduler.add(cell)
+        scheduler.add(wifi)
+        scheduler.ipv6OnlyIfEverywhere = true
+
+        assertNull(scheduler.acquire(ip6("2001:db8::1")))
+        wifi.ipv4Health = Health.OFFLINE
+        assertEquals("cell", scheduler.acquire(ip6("2001:db8::1"))!!.link.id)
+    }
+
+    @Test
+    fun acquire_ipv6OwnSubnet_usesThatNetwork() {
+        scheduler.add(link("cell", LinkKind.CELLULAR).withIpv6())
+        scheduler.add(link("wifi").withIpv6().also { it.subnets = listOf(Subnet(ip6("2001:db8:1::5"), 64)) })
+
+        val picks = (1..4).map { scheduler.acquire(ip6("2001:db8:1::99"))!!.link.id }.toSet()
+
+        assertEquals(setOf("wifi"), picks)
+    }
+
+    @Test
+    fun acquire_noParticularDestination_mayUseMobileData() {
+        scheduler.add(link("wifi", health = Health.OFFLINE))
+        scheduler.add(link("cell", LinkKind.CELLULAR))
+
+        assertEquals("cell", scheduler.acquire(null)!!.link.id)
     }
 
     @Test

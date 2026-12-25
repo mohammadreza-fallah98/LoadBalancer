@@ -3,7 +3,7 @@ package com.loadbalancer.app.engine
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.InetAddress
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -11,8 +11,14 @@ import java.util.concurrent.Executor
 import kotlin.random.Random
 
 /** Checks that a network really reaches the internet, not just its own router. */
-class HealthProbe(private val targets: List<InetSocketAddress> = DEFAULT_TARGETS, private val dnsPort: Int = 53, private val timeoutMillis: Int = 2500) {
-    fun check(link: Link): Boolean = targets.any { connects(link, it) } || resolves(link)
+class HealthProbe(
+    private val targets: List<InetSocketAddress> = DEFAULT_TARGETS,
+    private val dnsPort: Int = 53,
+    private val timeoutMillis: Int = 2500,
+    private val ipv6Targets: List<InetSocketAddress> = DEFAULT_IPV6_TARGETS,
+) {
+    fun check(link: Link, ipv6: Boolean = false): Boolean =
+        (if (ipv6) ipv6Targets else targets).any { connects(link, it) } || resolves(link, ipv6)
 
     private fun connects(link: Link, target: InetSocketAddress): Boolean = try {
         Socket().use {
@@ -28,17 +34,16 @@ class HealthProbe(private val targets: List<InetSocketAddress> = DEFAULT_TARGETS
      * Fallback for networks that block the public addresses: asks the network's own DNS server for a
      * name nobody asked before, so only a server with a working upstream can answer.
      */
-    private fun resolves(link: Link): Boolean {
+    private fun resolves(link: Link, ipv6: Boolean): Boolean {
         val name = "p" + Random.nextInt(Int.MAX_VALUE) + ".example.com"
         val id = Random.nextInt(0x10000)
         val query = dnsQuery(id, name)
-        for (server in link.dnsServers.take(2)) {
+        for (server in link.dnsServers.filter { (it is Inet6Address) == ipv6 }.take(2)) {
             try {
                 DatagramSocket().use { socket ->
                     link.binder.bind(socket)
                     socket.soTimeout = timeoutMillis
-                    val address = InetAddress.getByAddress(Packets.ipBytes(server))
-                    socket.send(DatagramPacket(query, query.size, address, dnsPort))
+                    socket.send(DatagramPacket(query, query.size, server, dnsPort))
                     val reply = DatagramPacket(ByteArray(512), 512)
                     socket.receive(reply)
                     if (isAnswer(reply.data, reply.length, id)) return true
@@ -51,6 +56,8 @@ class HealthProbe(private val targets: List<InetSocketAddress> = DEFAULT_TARGETS
 
     companion object {
         val DEFAULT_TARGETS = listOf(InetSocketAddress("1.1.1.1", 443), InetSocketAddress("8.8.8.8", 443))
+        val DEFAULT_IPV6_TARGETS =
+            listOf(InetSocketAddress("2606:4700:4700::1111", 443), InetSocketAddress("2001:4860:4860::8888", 443))
 
         fun dnsQuery(id: Int, name: String): ByteArray {
             val header = byteArrayOf((id shr 8).toByte(), id.toByte(), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0)
@@ -71,7 +78,7 @@ class HealthProbe(private val targets: List<InetSocketAddress> = DEFAULT_TARGETS
 class Prober(
     private val scheduler: Scheduler,
     private val executor: Executor,
-    private val check: (Link) -> Boolean,
+    private val check: (Link, Boolean) -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val last = ConcurrentHashMap<String, Long>()
@@ -80,22 +87,23 @@ class Prober(
     /** Call about once a second. */
     fun tick() {
         for (link in scheduler.links()) {
+            val newIpv6 = link.hasIpv6 && link.ipv6Health == Health.CHECKING
             val every = when (link.health) {
                 Health.CHECKING -> 0L
-                Health.ONLINE -> EVERY_ONLINE
-                Health.OFFLINE -> EVERY_OFFLINE
+                Health.ONLINE -> if (newIpv6) 0L else EVERY_ONLINE
+                Health.OFFLINE -> if (newIpv6) 0L else EVERY_OFFLINE
             }
             val now = clock()
             if (now - (last[link.id] ?: 0L) < every || !running.add(link.id)) continue
             // Data arriving proves the same thing without waking the radio.
-            if (link.health == Health.ONLINE && link.downRate >= BUSY_BYTES) {
+            if (!newIpv6 && link.health == Health.ONLINE && link.downRate >= BUSY_BYTES) {
                 last[link.id] = now
                 running.remove(link.id)
                 continue
             }
             executor.execute {
                 try {
-                    record(link, check(link))
+                    record(link, check(link, false), link.hasIpv6 && check(link, true))
                 } finally {
                     last[link.id] = clock()
                     running.remove(link.id)
@@ -109,13 +117,19 @@ class Prober(
         last.remove(link.id)
     }
 
-    private fun record(link: Link, reachable: Boolean) {
-        if (reachable) {
-            link.health = Health.ONLINE
-        } else if (link.downRate < BUSY_BYTES && link.health != Health.OFFLINE) {
-            // A saturated network answers too late to pass the probe, so it is not marked dead.
-            link.health = Health.OFFLINE
-            if (scheduler.links().any { it !== link && it.health == Health.ONLINE }) scheduler.evict(link)
+    private fun record(link: Link, ipv4: Boolean, ipv6: Boolean) {
+        val wasOffline = link.health == Health.OFFLINE
+        // A saturated network answers too late to pass the probe, so it is not marked dead.
+        val busy = link.downRate >= BUSY_BYTES
+        fun next(current: Health, reachable: Boolean) = when {
+            reachable -> Health.ONLINE
+            busy -> current
+            else -> Health.OFFLINE
+        }
+        link.ipv4Health = next(link.ipv4Health, ipv4)
+        if (link.hasIpv6) link.ipv6Health = next(link.ipv6Health, ipv6)
+        if (!wasOffline && link.health == Health.OFFLINE && scheduler.links().any { it !== link && it.health == Health.ONLINE }) {
+            scheduler.evict(link)
         }
     }
 

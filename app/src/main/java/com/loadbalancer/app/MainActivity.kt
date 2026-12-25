@@ -170,6 +170,9 @@ class MainActivity : Activity() {
         val box = Ui.card(this)
         option(box, R.string.speed_based, R.string.speed_based_help, settings.speedBased) { settings.speedBased = it }
         option(box, R.string.network_dns, R.string.network_dns_help, settings.useNetworkDns) { settings.useNetworkDns = it }
+        option(box, R.string.ipv6_everywhere, R.string.ipv6_everywhere_help, settings.ipv6OnlyIfEverywhere) {
+            settings.ipv6OnlyIfEverywhere = it
+        }
         option(box, R.string.auto_pause, R.string.auto_pause_help, settings.autoPause) { settings.autoPause = it }
         option(box, R.string.start_on_boot, R.string.start_on_boot_help, settings.startOnBoot) { settings.startOnBoot = it }
         box.addView(Ui.label(this, getString(R.string.cap_title), 15f), Ui.fill(this))

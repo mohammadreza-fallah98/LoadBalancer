@@ -9,11 +9,11 @@ import android.net.NetworkRequest
 import com.loadbalancer.app.engine.Link
 import com.loadbalancer.app.engine.LinkBinder
 import com.loadbalancer.app.engine.LinkKind
-import com.loadbalancer.app.engine.Packets
 import com.loadbalancer.app.engine.Scheduler
 import com.loadbalancer.app.engine.Subnet
 import java.net.DatagramSocket
-import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 
@@ -76,10 +76,11 @@ class NetworkTracker(
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
             val link = links[network] ?: return
-            link.subnets = properties.linkAddresses.mapNotNull { address ->
-                (address.address as? Inet4Address)?.let { Subnet(Packets.get32(it.address, 0), address.prefixLength) }
-            }
-            link.dnsServers = properties.dnsServers.filterIsInstance<Inet4Address>().map { Packets.get32(it.address, 0) }
+            link.subnets = properties.linkAddresses
+                .filterNot { it.address.isLinkLocalAddress }
+                .map { Subnet(it.address, it.prefixLength) }
+            link.dnsServers = properties.dnsServers
+            link.hasIpv6 = properties.linkAddresses.any { isGlobal(it.address) }
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
@@ -94,6 +95,10 @@ class NetworkTracker(
         scheduler.remove(link.id)
         onChanged()
     }
+
+    /** An IPv6 address that reaches the internet: not link-local and not unique local (fc00::/7). */
+    private fun isGlobal(address: InetAddress) = address is Inet6Address && !address.isLinkLocalAddress &&
+        !address.isLoopbackAddress && address.address[0].toInt() and 0xfe != 0xfc
 
     private fun binder(network: Network) = object : LinkBinder {
         override fun bind(socket: Socket) = network.bindSocket(socket)

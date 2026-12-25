@@ -36,6 +36,7 @@
     <string name="down_value">↓ %1$s</string>
     <string name="up_value">↑ %1$s</string>
     <string name="connections">اتصال‌ها: %1$d</string>
+    <string name="connections_ipv6">اتصال‌ها: %1$d · IPv6</string>
     <string name="notification_network">%1$s ↓ %2$s/s</string>
     <string name="live_title">۶۰ ثانیه‌ی اخیر</string>
 
@@ -55,6 +56,8 @@
     <string name="speed_based_help">شبکه‌ی سریع‌تر اتصال بیشتری می‌گیرد. برای تقسیم مساوی خاموش کنید.</string>
     <string name="network_dns">DNS خود هر شبکه</string>
     <string name="network_dns_help">اگر سایت‌ها باز نمی‌شوند روشن کنید؛ بعضی اپراتورها 1.1.1.1 و 8.8.8.8 را می‌بندند.</string>
+    <string name="ipv6_everywhere">IPv6 فقط وقتی همه‌ی شبکه‌ها دارند</string>
+    <string name="ipv6_everywhere_help">اگر ترافیک روی یک شبکه می‌ماند روشن کنید. در این حالت سایت‌هایی که فقط IPv6 دارند باز نمی‌شوند.</string>
     <string name="auto_pause">توقف خودکار با یک شبکه</string>
     <string name="auto_pause_help">برای صرفه‌جویی باتری، وقتی چیزی برای ادغام نیست متوقف و بعد خودکار فعال می‌شود. در زمان توقف مصرف شمرده نمی‌شود.</string>
     <string name="start_on_boot">اجرا با روشن شدن گوشی</string>

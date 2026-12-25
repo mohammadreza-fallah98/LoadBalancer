@@ -1,21 +1,20 @@
 package com.loadbalancer.app.engine
 
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 /** Maps server IPs to site names learned from DNS answers and TLS SNI, so usage can be shown per site. */
 object DomainMap {
     private const val MAX = 6000
-    private val names = ConcurrentHashMap<Int, String>()
+    private val names = ConcurrentHashMap<InetAddress, String>()
     private val secondLevel = setOf("co", "com", "org", "net", "ac", "gov", "edu", "ir")
 
-    fun name(ip: Int): String = names[ip] ?: ipText(ip)
+    fun name(ip: InetAddress): String = names[ip] ?: ip.hostAddress.orEmpty()
 
-    fun learn(ip: Int, host: String) {
+    fun learn(ip: InetAddress, host: String) {
         if (names.size > MAX) names.clear()
         names[ip] = baseDomain(host)
     }
-
-    fun ipText(ip: Int) = "${ip ushr 24}.${(ip shr 16) and 255}.${(ip shr 8) and 255}.${ip and 255}"
 
     fun baseDomain(host: String): String {
         val parts = host.trim('.').lowercase().split('.')
@@ -24,7 +23,7 @@ object DomainMap {
         return parts.takeLast(take).joinToString(".")
     }
 
-    /** Parses a DNS response and records every A record under the queried name. */
+    /** Parses a DNS response and records every A and AAAA record under the queried name. */
     fun learnFromDns(b: ByteArray, len: Int) {
         try {
             if (len < 12 || (b[2].toInt() and 0x80) == 0) return
@@ -44,7 +43,8 @@ object DomainMap {
                 val type = Packets.get16(b, pos)
                 val rdLen = Packets.get16(b, pos + 8)
                 pos += 10
-                if (type == 1 && rdLen == 4) learn(Packets.get32(b, pos), qname)
+                val isAddress = (type == 1 && rdLen == 4) || (type == 28 && rdLen == 16)
+                if (isAddress && pos + rdLen <= len) learn(Packets.address(b, pos, rdLen), qname)
                 pos += rdLen
             }
         } catch (_: IndexOutOfBoundsException) {

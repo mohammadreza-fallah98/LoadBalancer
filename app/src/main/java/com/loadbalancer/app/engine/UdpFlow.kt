@@ -3,7 +3,6 @@ package com.loadbalancer.app.engine
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 
@@ -21,7 +20,7 @@ internal class UdpFlow(private val core: Forwarder, private val key: FlowKey) {
         if (virtual && key.destinationPort != Forwarder.DNS_PORT) return false
         val tried = HashSet<Link>()
         while (true) {
-            val claim = core.scheduler.acquire(key.destinationIp, group, tried) ?: return false
+            val claim = core.scheduler.acquire(key.destinationIp.takeUnless { virtual }, group, tried) ?: return false
             tried.add(claim.link)
             var attempt: DatagramSocket? = null
             try {
@@ -29,7 +28,7 @@ internal class UdpFlow(private val core: Forwarder, private val key: FlowKey) {
                 claim.link.binder.bind(attempt)
                 attempt.soTimeout = POLL_MILLIS
                 remoteIp = if (virtual) core.dns.serverFor(claim.link, key.sourcePort) else key.destinationIp
-                target = InetSocketAddress(InetAddress.getByAddress(Packets.ipBytes(remoteIp)), key.destinationPort)
+                target = InetSocketAddress(remoteIp, key.destinationPort)
                 socket = attempt
                 lease = claim
                 claim.connected()

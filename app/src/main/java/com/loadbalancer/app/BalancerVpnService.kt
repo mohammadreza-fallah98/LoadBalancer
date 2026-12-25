@@ -14,6 +14,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.text.format.Formatter
@@ -21,13 +22,13 @@ import android.widget.Toast
 import com.loadbalancer.app.engine.AutoPauser
 import com.loadbalancer.app.engine.DnsRoute
 import com.loadbalancer.app.engine.DomainMap
+import com.loadbalancer.app.engine.FlowKey
 import com.loadbalancer.app.engine.Forwarder
 import com.loadbalancer.app.engine.Health
 import com.loadbalancer.app.engine.HealthProbe
 import com.loadbalancer.app.engine.Link
 import com.loadbalancer.app.engine.LinkKind
 import com.loadbalancer.app.engine.LinkLimiter
-import com.loadbalancer.app.engine.Packets
 import com.loadbalancer.app.engine.Prober
 import com.loadbalancer.app.engine.Scheduler
 import java.io.FileOutputStream
@@ -37,7 +38,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Captures all IPv4 traffic with a TUN and re-dials every flow over one of the networks. The app
+ * Captures all traffic with a TUN and re-dials every flow over one of the networks. The app
  * itself stays outside the VPN, so its own sockets leave the phone directly.
  */
 class BalancerVpnService : VpnService() {
@@ -95,7 +96,7 @@ class BalancerVpnService : VpnService() {
         handler.removeCallbacks(establishAnyway)
         val current = scheduler ?: return
         if (tunnel != null) return
-        val descriptor = runCatching { builder().establish() }.getOrNull()
+        val descriptor = openTunnel()
         if (descriptor == null) {
             // The permission was revoked, or another VPN took over.
             Toast.makeText(this, R.string.start_failed, Toast.LENGTH_LONG).show()
@@ -106,8 +107,8 @@ class BalancerVpnService : VpnService() {
         val forwarder = Forwarder(
             scheduler = current,
             sink = { output.write(it) },
-            dns = DnsRoute(ip(VIRTUAL_DNS), PUBLIC_DNS.map(::ip)) { settings.useNetworkDns },
-            usage = { remoteIp, bytes, kind -> UsageStore.add(DomainMap.name(remoteIp), bytes.toLong(), kind) },
+            dns = DnsRoute(InetAddress.getByName(VIRTUAL_DNS), PUBLIC_DNS.map { InetAddress.getByName(it) }) { settings.useNetworkDns },
+            usage = { remote, bytes, kind -> UsageStore.add(DomainMap.name(remote), bytes.toLong(), kind) },
             owner = ::ownerOf,
             onConnectTimeout = { link -> prober?.suspect(link) },
         )
@@ -118,7 +119,12 @@ class BalancerVpnService : VpnService() {
         refreshTile()
     }
 
-    private fun builder(): Builder {
+    // Some systems reject the IPv6 settings; the tunnel then still carries IPv4.
+    private fun openTunnel(): ParcelFileDescriptor? =
+        runCatching { builder(ipv6 = true).establish() }.getOrNull()
+            ?: runCatching { builder(ipv6 = false).establish() }.getOrNull()
+
+    private fun builder(ipv6: Boolean): Builder {
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(MTU)
@@ -131,6 +137,12 @@ class BalancerVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
         // Device discovery has to reach the Wi-Fi itself; only unicast is relayed.
         if (Build.VERSION.SDK_INT >= 33) builder.excludeRoute(IpPrefix(InetAddress.getByName("224.0.0.0"), 4))
+        if (ipv6) {
+            // A unique local source address makes Android prefer IPv4 for sites that have both,
+            // so IPv6 is used mainly where there is no other way.
+            builder.addAddress(TUN_ADDRESS_IPV6, 128).addRoute("::", 0)
+            if (Build.VERSION.SDK_INT >= 33) builder.excludeRoute(IpPrefix(InetAddress.getByName("ff00::"), 8))
+        }
         return builder
     }
 
@@ -194,6 +206,7 @@ class BalancerVpnService : VpnService() {
 
     private fun applySettings(current: Scheduler, links: List<Link>) {
         current.speedBased = settings.speedBased
+        current.ipv6OnlyIfEverywhere = settings.ipv6OnlyIfEverywhere
         val capBytes = settings.mobileCapMb * 1_000_000L
         val overCap = capBytes > 0 && UsageStore.todayTotal(LinkKind.CELLULAR) >= capBytes
         val hasOtherNetwork = links.any { it.kind != LinkKind.CELLULAR && it.enabled && it.health == Health.ONLINE }
@@ -217,6 +230,7 @@ class BalancerVpnService : VpnService() {
             BalancerState.NetworkStatus(
                 kind, health, group.sumOf { it.downRate }, group.sumOf { it.upRate },
                 group.sumOf { it.connections }, group.any { it.capped },
+                ipv6 = group.any { it.hasIpv6 && it.ipv6Health == Health.ONLINE },
             )
         }
         if (BalancerState.phase == BalancerState.Phase.ON) {
@@ -226,19 +240,17 @@ class BalancerVpnService : VpnService() {
     }
 
     /** Android tells the active VPN which app owns a connection; used to spread one app's connections. */
-    private fun ownerOf(protocol: Int, sourceIp: Int, sourcePort: Int, destinationIp: Int, destinationPort: Int): String? {
+    private fun ownerOf(protocol: Int, flow: FlowKey): String? {
         if (Build.VERSION.SDK_INT < 29) return null
         return runCatching {
             val uid = connectivity.getConnectionOwnerUid(
                 protocol,
-                InetSocketAddress(InetAddress.getByAddress(Packets.ipBytes(sourceIp)), sourcePort),
-                InetSocketAddress(InetAddress.getByAddress(Packets.ipBytes(destinationIp)), destinationPort),
+                InetSocketAddress(flow.sourceIp, flow.sourcePort),
+                InetSocketAddress(flow.destinationIp, flow.destinationPort),
             )
             if (uid >= 0) "app:$uid" else null
         }.getOrNull()
     }
-
-    private fun ip(text: String) = Packets.get32(InetAddress.getByName(text).address, 0)
 
     private fun shutdown() {
         handler.removeCallbacksAndMessages(null)
@@ -324,6 +336,7 @@ class BalancerVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1
         private const val MTU = 1500
         private const val TUN_ADDRESS = "10.111.222.2"
+        private const val TUN_ADDRESS_IPV6 = "fd00:6c62::2"
         private const val VIRTUAL_DNS = "10.111.222.1"
         private val PUBLIC_DNS = listOf("1.1.1.1", "8.8.8.8")
         private const val TICK_MILLIS = 1_000L
